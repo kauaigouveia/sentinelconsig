@@ -15,6 +15,7 @@ import { operationalFamily } from './components/redesign/operationalFamilies';
 import { ToastContainer } from './components/ui/ToastContainer';
 import './index.css';
 import './styles/workbench.css';
+import './styles/sentinel-next.css';
 
 installPreviewEnvironment();
 const lazyNamed = (loader: () => Promise<any>, name: string) => React.lazy(() => loader().then(module => ({default: module[name] as React.ComponentType<any>})));
