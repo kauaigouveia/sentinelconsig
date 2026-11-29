@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Calculator, Layers3, Users, ShieldCheck, Headset, ChartNoAxesCombined, Plus, Minus, CircleDashed, CircleCheck, Inbox, Search, FileText, Command, Check } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Calculator, Layers3, Users, ShieldCheck, Headset, ChartNoAxesCombined, Plus, Minus, CircleDashed, CircleCheck, Inbox, Search, FileText, Check } from 'lucide-react';
 import './public-website.css';
 
 const appUrl = 'https://app.sentinelconsig.com.br';
@@ -24,7 +24,7 @@ function ProductPreview() {
   const [selectedId, setSelectedId] = useState(exampleRecords[0].id);
   const selected = exampleRecords.find(record => record.id === selectedId)!;
   return <div className="sc-product-preview" aria-label="Demonstração ilustrativa da plataforma">
-    <div className="sc-product-windowbar"><span><Command size={13}/>sentinel consig</span><span>Visão ilustrativa · dados fictícios</span></div>
+    <div className="sc-product-windowbar"><span><img className="sc-preview-symbol" src="/branding/sentinel-symbol-v6.png" alt="" width={18} height={18}/>Sentinel Consig</span><span>Visão ilustrativa · dados fictícios</span></div>
     <div className="sc-product-layout">
       <aside className="sc-product-sidebar"><span>Seu espaço</span><div><Inbox size={15}/>Meu dia</div><div><Layers3 size={15}/>Produção</div><div><Users size={15}/>Relacionamento</div><div><ChartNoAxesCombined size={15}/>Gestão</div><small>CONTEXTO CONECTADO</small><p>Cliente<br/>Proposta<br/>Histórico</p></aside>
       <div className="sc-product-queue"><header><span><Layers3 size={15}/>Fila de operação</span><span>Próximos passos</span></header><div className="sc-product-search"><Search size={14}/><span>Do contexto à próxima ação</span></div><div className="sc-product-records">{exampleRecords.map(record => <button key={record.id} type="button" className={selectedId === record.id ? 'is-selected' : ''} aria-label={`Explorar ${record.title}`} aria-pressed={selectedId === record.id} onClick={() => setSelectedId(record.id)}><record.icon size={17}/><span><strong>{record.title}</strong><small>{record.person}</small></span><span>{record.product}</span></button>)}</div><footer>Selecione uma etapa para explorar o contexto.</footer></div>
@@ -34,9 +34,23 @@ function ProductPreview() {
 }
 
 export function PublicWebsite() {
-  return <div className="sc-website sc-linear-site">
+  const siteRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const site = siteRef.current;
+    if (!site || typeof IntersectionObserver === 'undefined' || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        entry.target.classList.add('sc-in-view');
+        observer.unobserve(entry.target);
+      }
+    }, { threshold: 0.12 });
+    site.querySelectorAll('.sc-site-topics, .sc-site-section-heading, .sc-site-capability-grid article, .sc-site-operation-copy, .sc-operation-flow article, .sc-site-access > div, .sc-site-faq > div, .sc-site-contact').forEach(node => observer.observe(node));
+    return () => observer.disconnect();
+  }, []);
+  return <div ref={siteRef} className="sc-website sc-linear-site">
     <a className="sc-site-skip" href="#site-content">Ir para o conteúdo</a>
-    <header className="sc-site-header"><a className="sc-site-brand" href="/" aria-label="Sentinel Consig, início"><span className="sc-brand-symbol" aria-hidden="true"><Layers3 size={19}/></span><strong>sentinel<span>consig</span></strong></a><nav aria-label="Navegação do site"><a href="#plataforma">Plataforma</a><a href="#operacao">A operação</a><a href="#duvidas">Dúvidas</a></nav><a className="sc-site-login" href={appUrl}>Acessar plataforma</a></header>
+    <header className="sc-site-header"><a className="sc-site-brand" href="/" aria-label="Sentinel Consig, início"><img className="sc-official-wordmark" src="/branding/sentinel-wordmark-dark-v6.png" alt="Sentinel Consig" width={192} height={56} draggable={false}/></a><nav aria-label="Navegação do site"><a href="#plataforma">Plataforma</a><a href="#operacao">A operação</a><a href="#duvidas">Dúvidas</a></nav><a className="sc-site-login" href={appUrl}>Acessar plataforma</a></header>
     <main id="site-content">
       <section className="sc-site-hero"><div className="sc-site-hero-copy"><p className="sc-site-eyebrow"><Layers3 size={14}/>CLAREZA PARA CADA ETAPA DO CONSIGNADO</p><h1>Precisão em cada etapa.<br/><em>Ritmo em toda a operação.</em></h1><p>Um espaço para conduzir propostas, conectar a equipe e acompanhar o que precisa acontecer. Do primeiro contato ao próximo passo.</p><div className="sc-site-actions"><a className="sc-site-primary" href="#contato">Conhecer o Sentinel</a><a className="sc-site-secondary" href="#plataforma">Explorar a plataforma</a></div></div><ProductPreview/></section>
       <div className="sc-site-topics"><span>Uma operação conectada, de ponta a ponta.</span><div><span><Calculator size={17}/>Simulações</span><span><Layers3 size={17}/>Propostas</span><span><Users size={17}/>Clientes</span><span><ChartNoAxesCombined size={17}/>Gestão</span></div></div>
@@ -45,6 +59,6 @@ export function PublicWebsite() {
       <section className="sc-site-access"><div><ShieldCheck size={22}/><h3>Cada equipe, no seu contexto.</h3><p>Acessos por perfil e contexto por empresa ajudam a organizar quem trabalha com cada informação.</p></div><div><ChartNoAxesCombined size={22}/><h3>Visibilidade para decidir.</h3><p>Indicadores, agenda e informações financeiras apoiam o acompanhamento da operação.</p></div></section>
       <section className="sc-site-faq" id="duvidas"><div><p className="sc-site-eyebrow">ANTES DE COMEÇAR</p><h2>Vamos esclarecer.</h2></div><div>{questions.map(([question,answer]) => <details key={question}><summary>{question}<Plus size={17} className="sc-faq-plus"/><Minus size={17} className="sc-faq-minus"/></summary><p>{answer}</p></details>)}</div></section>
       <section className="sc-site-contact" id="contato"><p className="sc-site-eyebrow">O PRÓXIMO PASSO DA SUA EQUIPE</p><h2>Sua operação.<br/>Com mais direção.</h2><p>Conte como sua equipe trabalha. Vamos conversar sobre o que faz sentido para você.</p><a className="sc-site-primary" href="mailto:suporte@sentinelconsig.com.br?subject=Quero%20conhecer%20o%20Sentinel%20Consig"><Headset size={17}/>Conversar com a equipe</a></section>
-    </main><footer className="sc-site-footer"><strong>Sentinel Consig</strong><span>© {new Date().getFullYear()} Sentinel Consig.</span><a href={appUrl}>Acessar minha conta</a></footer>
+    </main><footer className="sc-site-footer"><a className="sc-footer-brand" href="/" aria-label="Sentinel Consig, início"><img className="sc-official-wordmark" src="/branding/sentinel-wordmark-dark-v6.png" alt="Sentinel Consig" width={160} height={46}/></a><span>© {new Date().getFullYear()} Sentinel Consig.</span><a href={appUrl}>Acessar minha conta</a></footer>
   </div>;
 }
