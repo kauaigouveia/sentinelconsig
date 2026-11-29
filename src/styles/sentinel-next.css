@@ -165,3 +165,126 @@
 .sl-home-switch button{display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:5px;font-size:12px;color:var(--text-secondary);min-height:36px}
 .sl-home-switch button[aria-pressed=true]{color:var(--text-primary);background:var(--bg-surface-elevated)}
 .sl-home-switch button:hover{background:var(--bg-surface-elevated)}
+
+/* Final shell contract. Loaded last, after the legacy design variants.
+   Keep route structure, tenant actions and independent table scroll regions. */
+.s3-root,.s6-root.s4-root.s3-root {--radius-control:10px;--radius-panel:16px;--radius-dialog:22px}
+.s6-root.s4-root.s3-root.sentinel-app {width:100%;max-width:100%;height:100dvh;min-height:0;padding:clamp(6px,0.85vw,14px)}
+.s6-root.s4-root.s3-root .sentinel-stage {
+  display:grid;min-width:0;min-height:0;max-width:100%;gap:10px;
+  grid-template-columns:clamp(196px,15vw,254px) minmax(0,1fr);
+  grid-template-rows:auto minmax(0,1fr) auto;
+  padding:0;border:0;border-radius:0;background:var(--bg-canvas);
+}
+.s6-root.s4-root.s3-root .sentinel-stage>.nx-sidebar {
+  grid-column:1;grid-row:1/-1;min-width:0;min-height:0;
+  border:1px solid var(--sc-nav-border);border-radius:var(--radius-panel);
+}
+.s6-root.s4-root.s3-root .sentinel-stage>.sentinel-header {
+  grid-column:2;grid-row:1;min-width:0;min-height:60px;height:auto;
+  padding:8px clamp(10px,1.2vw,18px);gap:clamp(8px,1vw,15px);
+  border:1px solid var(--border-default);border-radius:var(--radius-panel);background:var(--bg-surface);
+}
+.dark .s6-root.s4-root.s3-root .sentinel-stage>.sentinel-header {background:var(--bg-surface)}
+.s6-root.s4-root.s3-root .sentinel-header .s2-company-selector {
+  display:grid;gap:2px;flex:0 1 170px;min-width:110px;max-width:200px;border-radius:var(--radius-control);
+}
+.s6-root.s4-root.s3-root .sentinel-header .s2-company-selector select {width:100%;min-width:0}
+.s6-root.s4-root.s3-root .sentinel-header .s2-header-search {min-width:42px;flex:1 1 180px}
+.s6-root.s4-root.s3-root .sentinel-header .s2-global-search {border-radius:var(--radius-control);min-width:0;width:100%}
+.s6-root.s4-root.s3-root .sentinel-header .s2-global-search>span {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.s6-root.s4-root.s3-root .sentinel-header .s2-header-actions {flex:0 0 auto;min-width:0}
+.s6-root.s4-root.s3-root .sentinel-stage>.sentinel-main {
+  grid-column:2;grid-row:2;min-width:0;min-height:0;max-width:100%;
+  padding:clamp(12px,1.4vw,24px);border:1px solid var(--border-default);border-radius:var(--radius-panel);
+  overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;background:var(--bg-canvas);
+}
+.dark .s6-root.s4-root.s3-root .sentinel-stage>.sentinel-main {background:var(--bg-canvas)}
+.s6-root.s4-root.s3-root .sentinel-stage>.sentinel-main>div {min-width:0;max-width:100%}
+.s6-root.s4-root.s3-root .sentinel-view-body {width:100%;max-width:none;min-width:0;container:sentinel-nexus / inline-size}
+.s6-root.s4-root.s3-root .sentinel-stage>.sentinel-institutional-footer {
+  grid-column:2;grid-row:3;border:1px solid var(--border-default);border-radius:12px;
+  background:var(--bg-surface);color:var(--text-secondary);padding-inline:12px;min-width:0;
+}
+.dark .s6-root.s4-root.s3-root .sentinel-stage>.sentinel-institutional-footer {background:var(--bg-surface)}
+.s6-root.s4-root.s3-root .institutional-footer-context :is(.institutional-footer-user,.institutional-footer-company,.institutional-footer-clock),.s6-root.s4-root.s3-root .institutional-footer-identity :is(.institutional-footer-copyright,.institutional-footer-version,.institutional-footer-build-date) {color:var(--text-secondary)}
+.s6-root.s4-root.s3-root .sentinel-view-body :is(.ui-card,.ui-panel,.ui-metric,.p2-panel,.operation-card,.p2-operational-workspace,.record-filters,.sl-queue,.sl-no-portfolio,.sl-tools>div>button) {border-radius:var(--radius-panel)}
+.s6-root.s4-root.s3-root .sentinel-main :is(.s2-button,.sl-button,.ui-page-actions button,.p2-actions button,.module-command-header button,.sl-home-switch button) {border-radius:var(--radius-control)}
+.s6-root.s4-root.s3-root .sentinel-main :is(input:not([type=checkbox]):not([type=radio]):not([type=range]),select,textarea) {border-radius:var(--radius-control);max-width:100%;min-width:0}
+.s6-root.s4-root.s3-root .sentinel-main :is(.sl-workspace,.sl-home-views,.sl-queue,.sl-queue-list,.sl-queue-body,.record-workspace,.record-results-toolbar) {min-width:0;max-width:100%}
+.s6-root.s4-root.s3-root .sentinel-main :is(.ui-page-actions,.sl-heading-actions,.p2-actions,.record-results-toolbar,.module-command-header) {flex-wrap:wrap;min-width:0}
+.s6-root.s4-root.s3-root .nx-quick-nav a,.s6-root.s4-root.s3-root .nx-group>button {border-radius:var(--radius-control)}
+.s6-root.s4-root.s3-root .sl-workspace {max-width:none}
+.s6-root.s4-root.s3-root .sl-queue-body {grid-template-columns:minmax(0,1fr) minmax(220px,25%)}
+.s6-root.s4-root.s3-root .sl-queue-body.sl-queue-expanded {grid-template-columns:minmax(0,1fr)}
+.s6-root.s4-root.s3-root .sl-queue-toolbar>div {scrollbar-width:thin}
+.s6-root.s4-root.s3-root .sl-workspace-heading h1 {flex-wrap:wrap;line-height:1.25}
+.s6-root.s4-root.s3-root .sentinel-main :is(.overflow-x-auto,.overflow-auto,.ui-table-scroll) {min-width:0;max-width:100%}
+@container sentinel-nexus (max-width:880px) {
+  .s6-root.s4-root.s3-root .sl-queue-body {grid-template-columns:minmax(0,1fr)}
+  .s6-root.s4-root.s3-root .sl-record-inspector {border-left:0;border-top:1px solid var(--border-default)}
+  .s6-root.s4-root.s3-root .sl-workspace-heading {align-items:flex-start;flex-wrap:wrap;gap:16px}
+  .s6-root.s4-root.s3-root .record-workspace {grid-template-columns:minmax(0,1fr)}
+  .s6-root.s4-root.s3-root .sl-tools>div {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@container sentinel-nexus (max-width:470px) {
+  .s6-root.s4-root.s3-root .sl-tools>div {grid-template-columns:minmax(0,1fr)}
+  .s6-root.s4-root.s3-root .sl-heading-actions {width:100%;justify-content:flex-start}
+  .s6-root.s4-root.s3-root .sl-heading-actions>button {flex:1 1 120px}
+  .s6-root.s4-root.s3-root .sl-record-inspector dl {grid-template-columns:minmax(0,1fr)}
+  .s6-root.s4-root.s3-root .sl-record-value {max-width:110px}
+  .s6-root.s4-root.s3-root .sl-record-value>strong {white-space:normal;overflow-wrap:anywhere}
+}
+@media(max-width:1240px) and (min-width:981px) {
+  .s6-root.s4-root.s3-root .sentinel-header .s2-global-search kbd {display:none}
+  .s6-root.s4-root.s3-root .sentinel-header .s2-company-selector {flex-basis:125px;min-width:110px}
+  .s6-root.s4-root.s3-root .sentinel-header #btn-user-profile-menu>span {max-width:95px}
+}
+@media(max-width:980px) {
+  .s6-root.s4-root.s3-root .sentinel-stage {
+    grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto auto;gap:7px
+  }
+  .s6-root.s4-root.s3-root .sentinel-stage>.nx-sidebar {display:none}
+  .s6-root.s4-root.s3-root .sentinel-stage>.sentinel-header {grid-column:1;grid-row:1;flex-wrap:wrap;justify-content:space-between;padding:8px 10px;gap:7px}
+  .s6-root.s4-root.s3-root .sentinel-stage>.sentinel-main {grid-column:1;grid-row:2;padding:14px 12px;scrollbar-gutter:auto}
+  .s6-root.s4-root.s3-root .sentinel-stage>.sentinel-institutional-footer {grid-column:1;grid-row:3}
+  .s6-root.s4-root.s3-root .sentinel-stage>.nx-mobile-bottom {
+    grid-column:1;grid-row:4;position:static;display:flex;inset:auto;transform:none;
+    width:100%;max-width:100%;min-width:0;height:auto;min-height:56px;
+    padding:5px 5px calc(5px + env(safe-area-inset-bottom,0px));gap:3px;
+    background:var(--bg-surface);border:1px solid var(--border-default);border-radius:14px;
+  }
+  .s6-root.s4-root.s3-root .nx-mobile-bottom>a,.s6-root.s4-root.s3-root .nx-mobile-bottom>button {
+    flex:1 1 0;min-width:0;min-height:46px;border-radius:10px;font-size:10px;
+  }
+  .s6-root.s4-root.s3-root .sentinel-header .s2-company-selector {display:grid;flex:1 1 140px;max-width:220px}
+  .s6-root.s4-root.s3-root .sentinel-header .s2-header-search {flex:0 1 150px;min-width:42px}
+  .s6-root.s4-root.s3-root .sentinel-header .s2-global-search kbd {display:none}
+}
+@media(max-width:640px) {
+  .s6-root.s4-root.s3-root.sentinel-app {padding:5px}
+  .s6-root.s4-root.s3-root .sentinel-stage {gap:5px}
+  .s6-root.s4-root.s3-root .sentinel-stage>.sentinel-header {border-radius:12px;padding:7px;gap:6px}
+  .s6-root.s4-root.s3-root .sentinel-header .s2-company-selector {flex:1 1 100%;max-width:none;min-width:0}
+  .s6-root.s4-root.s3-root .sentinel-header .s2-header-search {flex:0 0 44px;min-width:44px}
+  .s6-root.s4-root.s3-root .sentinel-header .s2-global-search {width:44px;min-height:44px;justify-content:center;padding:8px}
+  .s6-root.s4-root.s3-root .sentinel-header .s2-global-search :is(span,kbd) {display:none}
+  .s6-root.s4-root.s3-root .sentinel-header .s2-header-actions {margin-left:auto;gap:4px}
+  .s6-root.s4-root.s3-root .sentinel-header #btn-user-profile-menu {max-width:44px;width:44px;padding:4px;justify-content:center}
+  .s6-root.s4-root.s3-root .sentinel-header #btn-user-profile-menu>svg {display:none}
+  .s6-root.s4-root.s3-root .sentinel-header #btn-system-status {display:none}
+  .s6-root.s4-root.s3-root .sentinel-header .s2-header-actions button {min-height:42px}
+  .s6-root.s4-root.s3-root .sentinel-header .s2-header-actions .absolute {max-width:calc(100vw - 24px)}
+  .s6-root.s4-root.s3-root .sentinel-stage>.sentinel-main {border-radius:12px;padding:12px 10px}
+  .s6-root.s4-root.s3-root .sentinel-stage>.sentinel-institutional-footer {border-radius:10px;padding-inline:7px}
+  .s6-root.s4-root.s3-root .sentinel-main :is(.sl-button,.ui-page-actions button,.s2-button) {min-height:44px}
+}
+@media(prefers-reduced-motion:no-preference) {
+  .s6-root.s4-root.s3-root .sentinel-main :is(.sl-button,.ui-page-actions button,.s2-button,.sl-tools>div>button) {
+    transition:background .16s ease,border-color .16s ease,box-shadow .16s ease
+  }
+  .s6-root.s4-root.s3-root .sentinel-main :is(.sl-button,.s2-button,.sl-tools>div>button):hover:not(:disabled) {border-color:var(--link)}
+}
+@media(prefers-reduced-motion:reduce) {
+  .s6-root.s4-root.s3-root *,.s6-root.s4-root.s3-root *::before,.s6-root.s4-root.s3-root *::after {animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
+}
