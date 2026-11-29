@@ -1,3 +1,10 @@
+import { registerEvolveBIRead } from './server/services/evolveBIRead';
+import { shouldBootstrapInitialMaster } from './server/utils/masterBootstrapGuard.js';
+import { getPartnerTurnstileConfig, verifyPartnerTurnstile } from './server/services/partnerTurnstile.js';
+import { sendAccountCreatedNotice, sendAdminPasswordResetNotice } from './server/services/transactionalEmail.js';
+import { deleteTenantProposals, parseProposalDeleteIds } from './server/services/proposalDeletion.js';
+import { sendTenantOwnerWelcome } from './server/services/tenantWelcomeEmail.js';
+import { registerTenantLogoRoutes } from './server/services/tenantLogoRoutes.js';
 import {integrationOverallStatus} from './server/services/integrationMonitoringState.js';
 import {factaCredentialPatch} from './src/lib/factaCredentialIntent.js';
 import {publicPortabilityRows,routingAuditConstraint} from './server/services/portabilityRouting.js';
@@ -12,6 +19,7 @@ import { registerC6CltRoutes } from './server/services/c6CltService.js';
 import { registerTelegramRoutes } from './server/services/telegramNotificationService.js';
 import { registerBankPlaybookCatalog } from './server/services/bankPlaybookCatalog.js';
 import { ParanaBankService } from './server/services/paranaBankService.js';
+import { hasPendingOriginOverlap, quoteOriginKeys } from './server/services/inssQuoteDeduplication.js';
 import { partnerPublicResponse } from './server/services/partnerPublicResponse.js';
 import { withIntegrationPromoter, resolveBankPromoter } from './server/services/bankPromoterConfig.js';
 import 'dotenv/config';
@@ -127,6 +135,7 @@ import { C6SyncWorker } from './server/services/c6SyncWorker.js';
 import { FactaBankService } from './server/services/factaBankService.js';
 import { inssSimulationDraft } from './server/services/inssSimulationDraft.js';
 import { registerDaycovalRoutes } from './server/services/daycovalRoutes.js';
+import { registerInssStatementQuoteRoutes } from './server/services/inssStatementQuoteRoutes.js';
 import { FactaSimulationService } from './server/services/factaSimulationService.js';
 import { FactaSyncWorker } from './server/services/factaSyncWorker.js';
 import { HappyBankService } from './server/services/happyBankService.js';
@@ -473,6 +482,7 @@ async function auditAndEnsureMasterUser() {
           role: 'PLATFORM_MASTER',
           active: true,
           isMasterProtected: true,
+          mustChangePassword: true,
           tenantId: tenant.id,
           customPermissions: [],
         },
@@ -528,11 +538,12 @@ async function auditAndEnsureMasterUser() {
       contentSecurityPolicy: {
         directives: {
           defaultSrc: ["'self'"],
-          scriptSrc: ["'self'", "'unsafe-inline'", "'unsafe-eval'"],
+          scriptSrc: ["'self'", "'unsafe-inline'", "'unsafe-eval'", "https://challenges.cloudflare.com"],
           styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
           fontSrc: ["'self'", "data:", "https://fonts.gstatic.com"],
           imgSrc: ["'self'", "data:", "blob:", "https://*.blob.core.windows.net", "https://*.googleusercontent.com"],
-          connectSrc: ["'self'", "ws:", "wss:", "https://*.blob.core.windows.net", "https://*.firebaseio.com", "https://*.googleapis.com"],
+          connectSrc: ["'self'", "ws:", "wss:", "https://*.blob.core.windows.net", "https://*.firebaseio.com", "https://*.googleapis.com", "https://challenges.cloudflare.com"],
+          frameSrc: ["'self'", "https://challenges.cloudflare.com"],
           mediaSrc: ["'self'", "data:", "blob:"],
           frameAncestors: ["'self'", "https://*.google.com", "https://*.ai.studio", "https://*.aistudio.google.com", "https://*.googleusercontent.com"],
           objectSrc: ["'none'"],
@@ -548,6 +559,14 @@ async function auditAndEnsureMasterUser() {
   app.use(express.json({ limit: '21mb' }));
   app.use(express.urlencoded({ extended: true, limit: '2mb' }));
   app.use(cookieParser());
+
+  // Retired: the external Drive extractor must only feed EVOLVE BI.
+  app.all('/api/drive/extractor-inbound',(_req,res)=>res.status(410).json({error:'Importação automática do Drive desativada no Sentinel.'}));
+  // Explicitly retire all legacy bridge endpoints, including old Apps Script deployments.
+  app.all('/api/bi/extractor-inbound',(_req,res)=>res.status(410).json({error:'Integração BI desativada.'}));
+
+  registerEvolveBIRead(app, prisma);
+
   app.use(createCsrfMiddleware(prisma));
 
   // Rate Limiter for Authentication Endpoints (Brute Force Guard)
@@ -737,6 +756,23 @@ async function auditAndEnsureMasterUser() {
         });
       } catch (err) {
         console.warn('[AUTH] Falha ao consultar usuário no banco de dados:', err);
+      }
+
+      if (!dbUser && process.env.VERCEL && shouldBootstrapInitialMaster(
+        { email: cleanEmail, password: cleanPassword },
+        { masterEmail: process.env.INITIAL_MASTER_EMAIL, masterPassword: process.env.INITIAL_MASTER_PASSWORD },
+      )) {
+        // Only the configured initial master credentials can initialize a brand-new database.
+        // Serverless deployments never call startServer(), so the CLI bootstrap is not invoked.
+        await auditAndEnsureMasterUser();
+        try {
+          dbUser = await prisma.user.findFirst({
+            where: { email: { equals: cleanEmail, mode: 'insensitive' }, deletedAt: null },
+            include: { tenant: true, memberships: { where: { active: true }, include: { tenant: true } } },
+          });
+        } catch (err) {
+          logger.warn({ error: err instanceof Error ? err.name : 'UnknownError' }, '[AUTH] Master bootstrap lookup failed');
+        }
       }
 
       if (!dbUser) {
@@ -2140,6 +2176,7 @@ async function auditAndEnsureMasterUser() {
   registerBmgRoutes(app, prisma, getAuthSession);
   registerVctexRoutes(app, prisma, getAuthSession);
   registerDaycovalRoutes(app, prisma, getAuthSession);
+  registerInssStatementQuoteRoutes(app, prisma, getAuthSession);
   app.get('/api/simulations', async (req, res) => {
     try {
       const session = await getAuthSession(req);
@@ -2327,20 +2364,27 @@ async function auditAndEnsureMasterUser() {
         }
       }
 
-      // Check duplicate pending simulation (for manual simulation with partner)
-      if ((simulationType === 'MANUAL' || simulationType === 'INSS_MULTI') && partnerId) {
-        const existing = await SimulationService.checkExistingPendingSimulation(
-          prisma,
-          tenantId,
-          cleanCpf,
-          partnerId
-        );
-        if (existing) {
+      // A client may hold several INSS contracts. Check the originating contract(s),
+      // not only CPF + partner, while retaining the legacy manual duplicate guard.
+      if (simulationType === 'INSS_MULTI' && operationType === 'PORT_REFIN' && partnerId && draft) {
+        const requestedKeys = quoteOriginKeys(draft.customerData);
+        if (!requestedKeys.length) return res.status(400).json({ error: 'Informe o banco e o número do contrato de origem para registrar uma cotação.' });
+        const pending = await prisma.simulationRequest.findMany({
+          where: { tenantId, partnerId, cpf: cleanCpf, status: 'SIMULAÇÃO ENVIADA',
+            deletedAt: null, simulationType: 'INSS_MULTI', operationType: 'PORT_REFIN' },
+          select: { id: true, customerData: true },
+        });
+        if (hasPendingOriginOverlap(requestedKeys, pending)) {
           return res.status(409).json({
-            error: 'Já existe uma solicitação de simulação pendente para este CPF e Parceiro.',
-            existing,
+            error: 'Já existe uma cotação pendente para este contrato de origem e parceiro. Selecione outro contrato ou confira o histórico.',
           });
         }
+      } else if ((simulationType === 'MANUAL' || simulationType === 'INSS_MULTI') && partnerId) {
+        const existing = await SimulationService.checkExistingPendingSimulation(prisma, tenantId, cleanCpf, partnerId);
+        if (existing) return res.status(409).json({
+          error: 'Já existe uma solicitação de simulação pendente para este CPF e Parceiro.',
+          existing,
+        });
       }
 
       const newSimulation = await prisma.simulationRequest.create({
@@ -2920,6 +2964,7 @@ async function auditAndEnsureMasterUser() {
   // PROPOSALS API (PostgreSQL / Prisma)
   // -------------------------------------------------------------
   app.get('/api/proposals', async (req, res) => {
+    res.setHeader('Cache-Control','no-store');
     try {
       const session = await getAuthSession(req);
       if (!session || !session.user) return res.status(401).json({ error: 'Não autenticado.' });
@@ -3947,61 +3992,31 @@ async function auditAndEnsureMasterUser() {
     }
   });
 
-  app.delete('/api/proposals/:id', async (req, res) => {
+  const deleteProposalRequest = async (req: express.Request, res: express.Response, input: unknown) => {
+    res.setHeader('Cache-Control','no-store');
     try {
       const session = await getAuthSession(req);
       if (!session?.user) return res.status(401).json({ error: 'Não autenticado.' });
       if (!hasPermission(session.user.role as Role, session.user.customPermissions, 'proposals.delete')) {
         return res.status(403).json({ error: 'Acesso negado. Requer permissão proposals.delete.' });
       }
-      const tenantId = session?.effectiveTenantId || session?.user?.tenantId;
-      const { id } = req.params;
-
-      if (!tenantId) {
-        return res.status(401).json({ error: 'Acesso não autorizado.' });
-      }
-
-      const proposal = await prisma.proposal.findFirst({
-        where: { id, tenantId },
+      const tenantId = session.effectiveTenantId || session.user.tenantId;
+      if (!tenantId) return res.status(403).json({error:'Acesso não autorizado.'});
+      const ids = parseProposalDeleteIds(input);
+      if (!ids) return res.status(400).json({error:'Seleção inválida. Limite de 250 propostas por lote.'});
+      const result = await deleteTenantProposals(prisma, tenantId, ids, session.user, req);
+      // One event per batch; targeted refresh fetches the entire tenant proposal list.
+      if (result.deletedCount) sseRegistry.broadcastToTenant(tenantId, {
+        type:'PROPOSAL_DELETED',entity:'Proposal',entityId:result.deletedIds[0],userId:session.user.id,
       });
-
-      if (!proposal) {
-        return res.status(404).json({ error: 'Proposta não encontrada.' });
-      }
-
-      await prisma.proposal.deleteMany({
-        where: { id, tenantId },
-      });
-
-      // Emissão pós-commit estritamente para o tenant
-      sseRegistry.broadcastToTenant(tenantId, {
-        type: 'PROPOSAL_DELETED',
-        entity: 'Proposal',
-        entityId: id,
-        userId: session.user.id,
-      });
-
-      await AuditLogService.record(prisma, {
-        tenantId,
-        userId: session.user.id,
-        userName: session.user.name,
-        action: 'PROPOSAL_DELETED',
-        entity: 'Proposal',
-        entityId: id,
-        oldData: {
-          id: proposal.id,
-          proposalNumber: proposal.proposalNumber,
-          contractValue: proposal.contractValue,
-        },
-        req,
-      });
-
-      return res.json({ success: true, message: 'Proposta removida.' });
+      return res.json({success:true,...result});
     } catch (err) {
       console.error('[API PROPOSALS DELETE ERROR]', err);
-      return res.status(500).json({ error: 'Erro ao remover proposta.' });
+      return res.status(500).json({ error: 'Erro ao remover proposta(s). Nenhuma exclusão deste lote foi confirmada.' });
     }
-  });
+  };
+  app.delete('/api/proposals/:id', (req,res)=>deleteProposalRequest(req,res,[req.params.id]));
+  app.post('/api/proposals/bulk-delete', (req,res)=>deleteProposalRequest(req,res,req.body?.ids));
 
   // -------------------------------------------------------------
   // AUXILIARY ENTITIES (Statuses, Banks, Promoters, Partners, Products)
@@ -7230,6 +7245,15 @@ async function auditAndEnsureMasterUser() {
   // -------------------------------------------------------------
   // WHITE LABEL API
   // -------------------------------------------------------------
+  registerTenantLogoRoutes(app, {
+    getAuthSession,
+    tenantExists: async tenantId =>
+      Boolean(await prisma.tenant.findFirst({
+        where: { id: tenantId, deletedAt: null },
+        select: { id: true },
+      })),
+  });
+
   app.get('/api/whitelabel', async (req, res) => {
     try {
       const session = await getAuthSession(req);
@@ -7818,6 +7842,19 @@ async function auditAndEnsureMasterUser() {
         },
       });
 
+      // Notificação automática pós-commit. Nunca contém credenciais ou dados bancários.
+      // O envio é opt-in e só ocorre com o provedor configurado na Vercel.
+      dispatchImportWorker(async () => {
+        const result = await sendAccountCreatedNotice({
+          id: user.id,
+          email: user.email,
+          name: user.name,
+        });
+        if (result.status === 'failed') {
+          logger.warn({ userId: user.id, reason: result.reason }, '[EMAIL] Aviso de cadastro não enviado');
+        }
+      }, '[EMAIL] Erro ao processar aviso de cadastro');
+
       const { passwordHash, ...safeCreatedUser } = fullCreatedUser!;
       return res.json(safeCreatedUser);
     } catch (err) {
@@ -8385,6 +8422,20 @@ async function auditAndEnsureMasterUser() {
         },
         req,
       });
+
+      // Notifica a redefinição por canal independente, sem transmitir a senha temporária.
+      // Nova chave por redefinição; retries do mesmo evento permanecem idempotentes.
+      const resetEmailEventId = crypto.randomUUID();
+      dispatchImportWorker(async () => {
+        const result = await sendAdminPasswordResetNotice({
+          id: updated.id,
+          email: updated.email,
+          name: updated.name,
+        }, resetEmailEventId);
+        if (result.status === 'failed') {
+          logger.warn({ userId: updated.id, reason: result.reason }, '[EMAIL] Aviso de redefinição não enviado');
+        }
+      }, '[EMAIL] Erro ao processar aviso de redefinição');
 
       const { passwordHash: _, ...safeUser } = updated;
       return res.json({
@@ -9120,17 +9171,28 @@ async function auditAndEnsureMasterUser() {
       ];
 
       const initialModules = Array.isArray(enabledModules) ? enabledModules : defaultModules;
-      const cleanAdminEmail = adminEmail && adminName ? String(adminEmail).trim().toLowerCase() : null;
+      const initialOwnerName = typeof adminName === 'string' ? adminName.trim() : '';
+      const initialOwnerEmail = typeof adminEmail === 'string' ? adminEmail.trim().toLowerCase() : '';
+      if (Boolean(initialOwnerName) !== Boolean(initialOwnerEmail)) {
+        return res.status(400).json({ error: 'Para cadastrar o administrador responsável, informe nome e e-mail.' });
+      }
+      if (initialOwnerEmail && (!/^[^\s@\r\n]+@[^\s@\r\n]+\.[^\s@\r\n]+$/.test(initialOwnerEmail) || initialOwnerEmail.length > 254)) {
+        return res.status(400).json({ error: 'E-mail do administrador inválido.' });
+      }
+      const cleanAdminEmail = initialOwnerEmail && initialOwnerName ? initialOwnerEmail : null;
       if (cleanAdminEmail) {
         const existingAdmin = await prisma.user.findUnique({ where: { email: cleanAdminEmail }, select: { deletedAt: true, isMasterProtected: true, role: true } });
         if (existingAdmin && (!existingAdmin.deletedAt || existingAdmin.isMasterProtected || existingAdmin.role === 'PLATFORM_MASTER')) {
           return res.status(400).json({ error: 'O e-mail do administrador pertence a um usuário existente. Informe outro e-mail.' });
         }
       }
-      const initialHashedPassword = cleanAdminEmail ? await hashPassword('Mudar@123') : null;
+      // Senha temporária exclusiva; nunca usar credenciais fixas entre diferentes empresas.
+      const initialTemporaryPassword = cleanAdminEmail ? 'Snt@' + crypto.randomBytes(18).toString('base64url') : null;
+      const initialHashedPassword = initialTemporaryPassword ? await hashPassword(initialTemporaryPassword) : null;
 
       // Criação transacional do Tenant + WhiteLabel padrão
-      const tenant = await prisma.$transaction(async (tx) => {
+      const { tenant, ownerId } = await prisma.$transaction(async (tx) => {
+        let ownerId: string | null = null;
         // Retain deleted records and audit history, releasing only requested unique identifiers.
         const archivedTenants = await tx.tenant.findMany({ where: { deletedAt: { not: null }, OR: [
           { slug }, ...(customDomain ? [{ customDomain }] : []), ...(cleanCnpj ? [{ cnpj: cleanCnpj }] : []),
@@ -9190,10 +9252,10 @@ async function auditAndEnsureMasterUser() {
 
         // Se fornecido e-mail do admin do tenant, cria o usuário MASTER inicial
         if (cleanAdminEmail && initialHashedPassword) {
-            await tx.user.create({
+            const createdOwner = await tx.user.create({
               data: {
                 tenantId: newTenant.id,
-                name: String(adminName).trim(),
+                name: initialOwnerName,
                 email: cleanAdminEmail,
                 passwordHash: initialHashedPassword,
                 role: 'MASTER',
@@ -9201,9 +9263,10 @@ async function auditAndEnsureMasterUser() {
                 mustChangePassword: true,
               },
             });
+            ownerId = createdOwner.id;
         }
 
-        return newTenant;
+        return { tenant: newTenant, ownerId };
       }, { timeout: 30000, maxWait: 10000 });
 
       // Invalidação de cache de resolução de domínios
@@ -9240,6 +9303,26 @@ async function auditAndEnsureMasterUser() {
         entity: 'tenant',
         entityId: tenant.id,
       }).catch(() => {});
+
+      // Boas-vindas somente ao MASTER inicial confirmado pela transação.
+      // Nunca envia se o tenant foi criado sem responsável; jamais retorna a senha na API.
+      if (ownerId && cleanAdminEmail && initialTemporaryPassword) {
+        dispatchImportWorker(async () => {
+          const result = await sendTenantOwnerWelcome({
+            tenantId: tenant.id,
+            tenantName: tenant.name,
+            tenantSlug: tenant.slug,
+            plan: tenant.plan,
+            ownerId,
+            ownerName: initialOwnerName,
+            ownerEmail: cleanAdminEmail,
+            temporaryPassword: initialTemporaryPassword,
+          });
+          if (result.status === 'failed') {
+            logger.warn({ tenantId: tenant.id, reason: result.reason }, '[EMAIL] Boas-vindas do tenant não enviadas');
+          }
+        }, '[EMAIL] Falha no envio de boas-vindas do tenant');
+      }
 
       return res.status(201).json(tenant);
     } catch (err: any) {
@@ -11770,6 +11853,11 @@ async function auditAndEnsureMasterUser() {
     }
     return filters;
   };
+
+
+  // External BI bridge retired; native BI endpoints remain unchanged.
+  app.all('/api/bi/evolve-extract',(_req,res)=>res.status(410).json({error:'Integração BI desativada.'}));
+  app.all('/api/bi/evolve-extract/sync',(_req,res)=>res.status(410).json({error:'Integração BI desativada.'}));
 
   // 1. GET /api/bi/overview - Strategic Overview KPIs
   app.get('/api/bi/overview', async (req, res) => {
@@ -14761,13 +14849,20 @@ async function auditAndEnsureMasterUser() {
       const term = Number(req.body?.term ?? (queryOnly ? 0 : undefined));
       const value = Number(req.body?.value ?? (queryOnly ? 0 : undefined));
       const mode = req.body?.mode ?? (queryOnly ? 'Payment' : undefined);
+      const fgtsSimulationType=req.body?.fgtsSimulationType;
+      const birthDate=String(req.body?.birthDate||'').slice(0,10);
       const eligibility = req.body?.eligibility ?? (queryOnly ? true : undefined);
       if (!isValidCpf(cpf) || !Number.isInteger(term) || term < 0 || term > 120 || (product === 'FGTS' && term < 1) ||
           !['Payment', 'Liquid'].includes(mode) || typeof eligibility !== 'boolean' ||
           (product === 'CLT' && (!name || !/^\d{10,11}$/.test(phone) || (employerDocument && ![8, 14].includes(employerDocument.length)) || (action === 'SIMULATE' && (!Number.isFinite(value) || value <= 0))))) {
         return res.status(400).json({ error: 'Revise CPF, dados do cliente, prazo e valor da simulação.' });
       }
-      const result = await ProductSimulationService.run(prisma, tenantId, product as 'CLT' | 'FGTS', action as 'AUTHORIZE' | 'SIMULATE' | 'REFRESH', { cpf, name, phone, employerDocument, factaRegistration, v8ConsultId, v8PromoterId, term, value, mode, eligibility, bmgActorId: `user:${session.user.id}` });
+      if(product==='FGTS'&&fgtsSimulationType!==undefined&&
+          !['BY_INSTALLMENT_QUANTITY','BY_REQUESTED_AMOUNT','BY_FULL_AVAILABLE_AMOUNT'].includes(fgtsSimulationType))
+        return res.status(400).json({error:'Modalidade FGTS C6 inválida.'});
+      if(product==='FGTS'&&fgtsSimulationType==='BY_REQUESTED_AMOUNT'&&(!Number.isFinite(value)||value<=0))
+        return res.status(400).json({error:'Informe valor solicitado positivo para o C6 FGTS.'});
+      const result = await ProductSimulationService.run(prisma, tenantId, product as 'CLT' | 'FGTS', action as 'AUTHORIZE' | 'SIMULATE' | 'REFRESH', { cpf, name, phone, employerDocument, factaRegistration, v8ConsultId, v8PromoterId, term, value, mode, eligibility, birthDate,fgtsSimulationType,bmgActorId: `user:${session.user.id}` });
       if (product === 'FGTS' && action === 'SIMULATE' && result.rows.some(row => row.state === 'OFFER')) {
         const promoter = await resolveBankPromoter(prisma, tenantId);
         return res.json({ ...result, rows: result.rows.map(row => row.state === 'OFFER' && Number(row.amount) > 0 ? { ...row, selectionReceipt: fgtsOfferReceipt(tenantId, session.user.id, cpf, promoter.id, row) } : row) });
@@ -15006,6 +15101,8 @@ async function auditAndEnsureMasterUser() {
         typistCode: config.typistCode,
         certifiedAgentCpf: config.certifiedAgentCpf,
         simulationEnabled: config.simulationEnabled,
+        fgtsSimulationEnabled: config.fgtsSimulationEnabled,
+        fgtsCovenantCode: config.fgtsCovenantCode,
         cltEnabled: config.cltEnabled,
         baseUrl: config.baseUrl,
         autoSyncEnabled: config.autoSyncEnabled,
@@ -15040,6 +15137,8 @@ async function auditAndEnsureMasterUser() {
         typistCode: req.body?.typistCode,
         certifiedAgentCpf: req.body?.certifiedAgentCpf,
         simulationEnabled: req.body?.simulationEnabled,
+        fgtsSimulationEnabled: req.body?.fgtsSimulationEnabled,
+        fgtsCovenantCode: req.body?.fgtsCovenantCode,
         cltEnabled: req.body?.cltEnabled,
         enabled: req.body?.enabled,
         username,
@@ -18141,11 +18240,17 @@ async function auditAndEnsureMasterUser() {
       if ([raw.v8ConsultId, raw.v8PromoterId].some(value => value !== undefined && (typeof value !== 'string' || value.length > 100 || /[\u0000-\u001f\u007f]/.test(value)))) return res.status(400).json({ error: 'Seleção V8 inválida.' });
       if (raw.factaRegistration !== undefined && (typeof raw.factaRegistration !== 'string' || raw.factaRegistration.length > 100 || /[\u0000-\u001f\u007f]/.test(raw.factaRegistration))) return res.status(400).json({ error: 'Matrícula FACTA inválida.' });
       if (action === 'CONTRACTS' && raw.product !== 'INSS') return res.status(400).json({ error: 'Consulta de contratos disponível somente para INSS.' });
-      const input = { illiterate:portabilityReviewMetadata(raw).illiterate,state:String(raw.state||'').slice(0,2).toUpperCase(),benefitStartDate:String(raw.benefitStartDate||'').slice(0,10),sex:String(raw.sex||'').slice(0,1),originCategory:['CORBAN','NETWORK'].includes(raw.originCategory)?raw.originCategory:undefined,negativeMarginAmount:raw.negativeMarginAmount?Number(raw.negativeMarginAmount):undefined,medicalExamDate:String(raw.medicalExamDate||'').slice(0,10),product: String(raw.product), operation: String(raw.operation || 'NEW'), cpf: String(raw.cpf || '').replace(/\D/g, ''), name: String(raw.name || '').trim().slice(0, 200), phone: String(raw.phone || '').replace(/\D/g, ''), birthDate: String(raw.birthDate || ''), benefitNumber: String(raw.benefitNumber || '').replace(/\D/g, ''), benefitType: Number(raw.benefitType), mode: raw.mode, term: Number(raw.term), value: Number(raw.value), rate: raw.rate ? Number(raw.rate) : undefined, debt: Number(raw.debt), originalTerm: Number(raw.originalTerm), remainingTerm: Number(raw.remainingTerm), originalInstallment: Number(raw.originalInstallment), originalBank: String(raw.originalBank || ''), originalContract: String(raw.originalContract || '').trim().slice(0, 100), happyPlan: String(raw.happyPlan || '').slice(0, 100), partnerId: context.partner.id, bmgActorId: "partner:" + context.access.id, c6Contract: String(raw.c6Contract || "").trim().slice(0, 100), income: Number(raw.income), contract: String(raw.contract || ''), employerDocument: String(raw.employerDocument || '').replace(/\D/g, ''), factaRegistration: raw.factaRegistration as string | undefined, v8ConsultId: raw.v8ConsultId as string | undefined, v8PromoterId: raw.v8PromoterId as string | undefined, eligibility: true, legalRepresentative: raw.legalRepresentative === true, hasInsurance: raw.hasInsurance === true };
+      const input = { illiterate:portabilityReviewMetadata(raw).illiterate,state:String(raw.state||'').slice(0,2).toUpperCase(),benefitStartDate:String(raw.benefitStartDate||'').slice(0,10),sex:String(raw.sex||'').slice(0,1),originCategory:['CORBAN','NETWORK'].includes(raw.originCategory)?raw.originCategory:undefined,negativeMarginAmount:raw.negativeMarginAmount?Number(raw.negativeMarginAmount):undefined,medicalExamDate:String(raw.medicalExamDate||'').slice(0,10),product: String(raw.product), operation: String(raw.operation || 'NEW'), cpf: String(raw.cpf || '').replace(/\D/g, ''), name: String(raw.name || '').trim().slice(0, 200), phone: String(raw.phone || '').replace(/\D/g, ''), birthDate: String(raw.birthDate || ''), benefitNumber: String(raw.benefitNumber || '').replace(/\D/g, ''), benefitType: Number(raw.benefitType), mode: raw.mode, term: Number(raw.term), value: Number(raw.value), fgtsSimulationType: raw.fgtsSimulationType, rate: raw.rate ? Number(raw.rate) : undefined, debt: Number(raw.debt), originalTerm: Number(raw.originalTerm), remainingTerm: Number(raw.remainingTerm), originalInstallment: Number(raw.originalInstallment), originalBank: String(raw.originalBank || ''), originalContract: String(raw.originalContract || '').trim().slice(0, 100), happyPlan: String(raw.happyPlan || '').slice(0, 100), partnerId: context.partner.id, bmgActorId: "partner:" + context.access.id, c6Contract: String(raw.c6Contract || "").trim().slice(0, 100), income: Number(raw.income), contract: String(raw.contract || ''), employerDocument: String(raw.employerDocument || '').replace(/\D/g, ''), factaRegistration: raw.factaRegistration as string | undefined, v8ConsultId: raw.v8ConsultId as string | undefined, v8PromoterId: raw.v8PromoterId as string | undefined, eligibility: true, legalRepresentative: raw.legalRepresentative === true, hasInsurance: raw.hasInsurance === true };
       if (!isValidCpf(input.cpf) || !['INSS', 'CLT', 'FGTS'].includes(input.product) || !['Payment', 'Liquid'].includes(input.mode) || !Number.isInteger(input.term) || input.term < (input.product === 'CLT' ? 0 : 1) || input.term > 120) return res.status(400).json({ error: 'Informe CPF, produto e prazo válidos.' });
       if (action === 'SIMULATE' && input.product !== 'FGTS' && (!Number.isFinite(input.value) || input.value <= 0)) return res.status(400).json({ error: 'Informe um valor positivo para simular.' });
       if (input.product === 'CLT' && (!input.name || !/^\d{10,11}$/.test(input.phone) || (input.employerDocument && ![8, 14].includes(input.employerDocument.length)))) return res.status(400).json({ error: 'Informe nome, telefone e inscrição do empregador válidos.' });
       if (input.product === 'FGTS' && action !== 'SIMULATE') return res.status(400).json({ error: 'Ação não disponível para FGTS.' });
+      if (input.product === 'FGTS' &&
+          !['BY_INSTALLMENT_QUANTITY','BY_REQUESTED_AMOUNT','BY_FULL_AVAILABLE_AMOUNT',undefined,''].includes(input.fgtsSimulationType))
+        return res.status(400).json({error:'Modalidade de simulação FGTS inválida.'});
+      if (input.product === 'FGTS' && input.fgtsSimulationType==='BY_REQUESTED_AMOUNT' &&
+          (!Number.isFinite(input.value)||input.value<=0))
+        return res.status(400).json({error:'Informe o valor positivo solicitado para FGTS.'});
       if (input.product !== 'INSS') input.operation = 'NEW';
       if (input.product === 'INSS') {
         if (['PORT', 'PORT_REFIN'].includes(input.operation)) input.mode = 'Payment';
@@ -18160,7 +18265,7 @@ async function auditAndEnsureMasterUser() {
         const existing = await prisma.simulationRequest.findUnique({ where: { portalAttemptKey: `${context.tenant.id}:${context.partner.id}:${attemptKey}` } });
         if (existing) {
           const saved = existing.customerData as any;
-          if (['cpf', 'product', 'operation', 'mode', 'term', 'value', 'benefitNumber', 'employerDocument', 'factaRegistration', 'v8ConsultId', 'v8PromoterId'].some(key => saved?.[key] !== (input as any)[key])) return res.status(409).json({ error: 'Identificador já utilizado para outra simulação. Faça uma nova consulta.' });
+          if (['cpf', 'product', 'operation', 'mode', 'term', 'value', 'birthDate', 'fgtsSimulationType', 'benefitNumber', 'employerDocument', 'factaRegistration', 'v8ConsultId', 'v8PromoterId'].some(key => saved?.[key] !== (input as any)[key])) return res.status(409).json({ error: 'Identificador já utilizado para outra simulação. Faça uma nova consulta.' });
           return res.json({ rows: input.product==='INSS'&&['PORT','PORT_REFIN'].includes(input.operation)?publicPortabilityRows(saved?.offers||[]):saved?.offers||[], simulationId: existing.id, message: 'Simulação já registrada.' });
         }
       }
@@ -18178,10 +18283,22 @@ async function auditAndEnsureMasterUser() {
     } catch (error: any) { return res.status(502).json({ error: error.message || 'Não foi possível concluir e registrar a simulação.' }); }
   });
 
+  // Public sitekey only; the server-side secret is never returned to the browser.
+  app.get('/api/partner-portal/security/turnstile', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json(getPartnerTurnstileConfig());
+  });
+
   // 1. POST /api/partner-portal/auth/login
   app.post('/api/partner-portal/auth/login', partnerPortalRateLimiter, async (req, res) => {
     try {
-      const { email, password } = req.body || {};
+      const { email, password, turnstileToken } = req.body || {};
+      const turnstile = await verifyPartnerTurnstile({
+        token: turnstileToken,
+        expectedHostname: req.get('host') || '',
+      });
+      if (!turnstile.ok) return res.status(turnstile.status).json({ error: turnstile.error });
+
       const result = await PartnerPortalService.login(email, password, req, prisma);
 
       if (!result.success) {

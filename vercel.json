@@ -20,8 +20,8 @@
   "functions": {
     "api/index.js": {
       "memory": 1024,
-      "maxDuration": 60,
-      "includeFiles": "server/assets/bank-playbooks/**"
+      "maxDuration": 300,
+      "includeFiles": "{server/assets/bank-playbooks/**,node_modules/pdfjs-dist/standard_fonts/LiberationSans-*.ttf}"
     }
   }
 }

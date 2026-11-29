@@ -557,7 +557,7 @@ export const CentralPendencias: React.FC<{ premium?: boolean }> = ({ premium = f
       </PageHeader>
 
       {/* KPI Counters & SLA Health */}
-      <div className="ui-metrics-strip">
+      <div className="ui-metrics-strip" aria-label="Resumo de pendências por situação">
         <div className="ui-metric">
           <div className="text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wider flex items-center justify-between">
             <span>Total Fila</span>
@@ -602,7 +602,7 @@ export const CentralPendencias: React.FC<{ premium?: boolean }> = ({ premium = f
           <div className="text-xs text-[var(--text-secondary)] mt-1">prazos confortáveis</div>
         </div>
 
-        <div className="bg-[var(--action)] border border-[var(--border-default)] rounded-xl p-4 flex flex-col justify-between border-[var(--border-default)] bg-[var(--action)]">
+        <div className="ui-metric nx-pendency-overdue">
           <div className="text-xs font-semibold text-[var(--danger-text)] uppercase tracking-wider flex items-center justify-between">
             <span>SLA Estourado</span>
             <AlertOctagon className="w-4 h-4 text-[var(--danger-text)]" />
@@ -627,6 +627,95 @@ export const CentralPendencias: React.FC<{ premium?: boolean }> = ({ premium = f
         </div>
       </div>
 
+      {premium ? (
+        <>
+      {/* Responsive filters — retain existing state, API parameters and permissions. */}
+      <section className="nx-pendency-filters" aria-label="Filtros de pendências">
+        <div className="nx-pendency-filter-heading">
+          <div>
+            <strong>Filtrar pendências</strong>
+            <span>Encontre o que precisa sem perder espaço na tela.</span>
+          </div>
+          {(statusFilter !== 'ALL' || slaFilter !== 'ALL' || priorityFilter !== 'ALL' || typeFilter !== 'ALL' || searchQuery || mineOnly) && (
+            <button type="button" className="nx-pendency-clear-filters" onClick={() => {
+              setStatusFilter('ALL');
+              setSlaFilter('ALL');
+              setPriorityFilter('ALL');
+              setTypeFilter('ALL');
+              setSearchQuery('');
+              setMineOnly(false);
+            }}>
+              <RotateCcw size={15} /> Limpar filtros
+            </button>
+          )}
+        </div>
+        <div className="nx-pendency-filter-grid">
+          <label className="nx-pendency-filter-field">
+            <span>Situação</span>
+            <select aria-label="Situação" value={statusFilter} onChange={e => setStatusFilter(e.target.value)}>
+              <option value="ALL">Todas as situações</option>
+              <option value="ABERTA">Abertas</option>
+              <option value="EM_ATENDIMENTO">Em atendimento</option>
+              <option value="AGUARDANDO">Aguardando</option>
+              <option value="RESOLVIDA">Resolvidas</option>
+              <option value="CANCELADA">Canceladas</option>
+            </select>
+          </label>
+          <label className="nx-pendency-filter-field">
+            <span>Prazo SLA</span>
+            <select aria-label="Prazo SLA" value={slaFilter} onChange={e => setSlaFilter(e.target.value)}>
+              <option value="ALL">Todos os prazos</option>
+              <option value="DENTRO_SLA">No prazo</option>
+              <option value="PROXIMO_SLA">Crítico</option>
+              <option value="SLA_ESTOURADO">Estourado</option>
+            </select>
+          </label>
+          <label className="nx-pendency-filter-field">
+            <span>Prioridade</span>
+            <select aria-label="Prioridade" value={priorityFilter} onChange={e => setPriorityFilter(e.target.value)}>
+              <option value="ALL">Todas as prioridades</option>
+              <option value="URGENT">Crítica / Urgente</option>
+              <option value="HIGH">Alta</option>
+              <option value="MEDIUM">Normal</option>
+              <option value="LOW">Baixa</option>
+            </select>
+          </label>
+          <label className="nx-pendency-filter-field">
+            <span>Categoria</span>
+            <select aria-label="Categoria" value={typeFilter} onChange={e => setTypeFilter(e.target.value)}>
+              <option value="ALL">Todas as categorias</option>
+              {Object.entries(CATEGORY_LABELS).map(([k, v]) => (
+                <option key={k} value={k}>{v}</option>
+              ))}
+            </select>
+          </label>
+          <form onSubmit={handleSearchSubmit} className="nx-pendency-filter-search">
+            <label htmlFor="nx-pendency-search">Buscar pendências</label>
+            <div className="nx-pendency-search-box">
+              <Search size={17} aria-hidden="true"/>
+              <input id="nx-pendency-search" type="search"
+                value={searchQuery} onChange={e => setSearchQuery(e.target.value)}
+                placeholder="Cliente, CPF, contrato ou título..."
+                aria-label="Buscar pendências por contrato, cliente, CPF ou título"/>
+              {searchQuery && <button type="button" aria-label="Limpar busca" title="Limpar busca"
+                onClick={() => {setSearchQuery('');void fetchPendencies('');}}><X size={16}/></button>}
+              <button type="submit" aria-label="Buscar pendências" title="Buscar pendências"><Search size={17}/></button>
+            </div>
+          </form>
+          <button
+            type="button"
+            aria-pressed={mineOnly}
+            className="nx-pendency-mine-filter"
+            onClick={() => setMineOnly(current => !current)}>
+            <UserCheck size={18} aria-hidden="true" />
+            <span>Minhas pendências</span>
+            <span className="nx-pendency-toggle" aria-hidden="true"/>
+          </button>
+        </div>
+      </section>
+        </>
+      ) : (
+        <>
       {/* Advanced Filter and Search Bar */}
       <div className={`bg-[var(--bg-surface-elevated)] border border-[var(--border-default)] rounded-xl p-4 space-y-3 ${premium ? 'p2-pendency-filters' : ''}`}>
         <div className="flex flex-col lg:flex-row gap-3 items-stretch lg:items-center justify-between">
@@ -780,6 +869,8 @@ export const CentralPendencias: React.FC<{ premium?: boolean }> = ({ premium = f
           )}
         </div>
       </div>
+        </>
+      )}
 
       {/* Main List */}
       <div className={`bg-[var(--bg-surface-elevated)] border border-[var(--border-default)] rounded-xl overflow-hidden  ${premium ? 'p2-pendency-list' : ''}`}>

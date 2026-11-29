@@ -1,10 +1,21 @@
 import { runPortabilityAutomation } from './portabilityAutomationService.js';
+import {waitUntil} from '@vercel/functions';
 import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Prisma, PrismaClient } from '@prisma/client';
 import type { Express, Request } from 'express';
 import { hasPermission } from '../../src/lib/permissions.js';
 import { PartnerPortalService } from './partnerPortalService.js';
 import { AuditLogService } from './auditLogService.js';
+import { downloadTelegramPdf, readTelegramInssPdf, telegramPdfReviewText,parseTelegramSelectedContracts,validateTelegramPdfDocument,calculateTelegramInssQuotes,telegramPdfErrorCode,telegramPdfErrorMessage,TELEGRAM_PDF_TTL_MS,type TelegramPdfReview } from './telegramInssPdfService.js';
+import { calculateTelegramInssOfficialQuotes } from './telegramInssOfficialQuotes.js';
+import {formatTelegramInssPortfolio} from './telegramInssPortfolio.js';
+import {telegramDaycovalPrints,sendTelegramDaycovalPrint} from './telegramDaycovalPrint.js';
+import type {DaycovalShareData} from '../../src/lib/daycovalShareImage.js';
+import {calculateTelegramInssMarginQuotes} from './telegramInssMarginQuotes.js';
+import { normalizeTelegramMenuInput } from './telegramProductMenu.js';
+import {beginTelegramNativeSimulation,continueTelegramCltSimulation,cltConsultationOptions,telegramNativePrompt,acceptTelegramNativeAnswer,telegramNativeSummary,type TelegramNativeDraft} from './telegramNativeSimulation.js';
+import {executeTelegramNativeSimulation,executeTelegramCltMargin} from './telegramNativeSimulationExecutor.js';
+import {telegramMainMenu,telegramSectionMenu,telegramMenuAction,telegramSimulationTarget,telegramPortalLink,type TelegramProductSection} from './telegramProductMenu.js';
 const BOT = 'SentinelConectaBot';
 const GLOBAL_ID = 'sentinel-telegram-global-v1';
 const COMPANY = 'TELEGRAM_COMPANY_V1';
@@ -279,18 +290,48 @@ export function registerTelegramRoutes(app:Express,db:PrismaClient,getSession:(r
  app.post('/api/webhooks/telegram/sentinel',webhook(false));
  app.post('/api/webhooks/telegram/company/:tenantId',webhook(true));
  app.post('/api/internal/cron/portability',wrap(async req=>{const {tenantId}=await internal(req,'proposals.update');return runPortabilityAutomation(db,{tenantId,deadline:Date.now()+45000});}));
- app.get('/api/cron/telegram-notifications',async(req,res)=>{res.setHeader('Cache-Control','no-store');const secret=process.env.CRON_SECRET;if(!secret||!equal(String(req.headers.authorization||''),`Bearer ${secret}`))return res.status(403).end();try{const deadline=Date.now()+55000;const portability=await runPortabilityAutomation(db,{deadline:Date.now()+15000}).catch(()=>({success:false,failedCount:1,details:['Falha ao processar a automação CIP. Os avisos existentes continuam sendo processados.']}));return res.json({...await TelegramNotificationService.dispatch(db,deadline),portability});}catch{return res.status(503).json({error:'Não foi possível processar os avisos Telegram.'});}});
+ app.get('/api/cron/telegram-notifications',async(req,res)=>{res.setHeader('Cache-Control','no-store');const secret=process.env.CRON_SECRET;if(!secret||!equal(String(req.headers.authorization||''),`Bearer ${secret}`))return res.status(403).end();try{// Retenção mínima: elimina estados de consulta (inclusive PDFs pendentes) após 15 min sem atividade. O cron externo deve estar configurado para garantir a limpeza de chats abandonados.
+        await db.systemConfig.deleteMany({where:{configKey:'TELEGRAM_PROPOSAL_QUERY_V1',updatedAt:{lt:new Date(Date.now()-15*60_000)}}}).catch(()=>{});const deadline=Date.now()+55000;const portability=await runPortabilityAutomation(db,{deadline:Date.now()+15000}).catch(()=>({success:false,failedCount:1,details:['Falha ao processar a automação CIP. Os avisos existentes continuam sendo processados.']}));return res.json({...await TelegramNotificationService.dispatch(db,deadline),portability});}catch{return res.status(503).json({error:'Não foi possível processar os avisos Telegram.'});}});
 }
 type TelegramAccount={tenantId:string;partnerId:string;label:string;linkedAt:string};
 type ProposalQueryState = {
-    phase: 'MENU' | 'COMPANY' | 'METHOD' | 'NUMBER' | 'CPF' | 'RESULTS';
+    phase: 'MENU' | 'PRODUCT' | 'COMPANY' | 'METHOD' | 'NUMBER' | 'CPF' | 'RESULTS' | 'PDF_WAIT' | 'PDF_PROCESSING' | 'PDF_SELECT' | 'PDF_CONFIRM' | 'SIM_INPUT' | 'SIM_CONFIRM' | 'CLT_LOADING' | 'CLT_OPTIONS';
+    section?: TelegramProductSection;
+    postSelection?: 'MENU'|'QUERY';
     selected?: TelegramAccount;
     choices?: TelegramAccount[];
     page?: number;
     results?: string[];
+    pendingPdf?:{review:TelegramPdfReview;expires:number;selectedIndices?:number[]};
+    native?:TelegramNativeDraft;
+    cltMarginReady?:boolean;
+    daycovalPrintAttempt?:string;
+    daycovalPrints?:{account:TelegramAccount;expires:number;items:DaycovalShareData[]};
     expires: number;
 };
 
+type TelegramPdfWork=
+    |{kind:'PRINT';account:TelegramAccount;data:DaycovalShareData}
+    |{kind:'READ';account:TelegramAccount;document:{file_id:string;file_name?:string;mime_type?:string;file_size?:number}}
+    |{kind:'CALCULATE';account:TelegramAccount;review:TelegramPdfReview;indices:number[];illiterate:'YES'|'NO';attemptKey:string}
+    |{kind:'NATIVE';account:TelegramAccount;draft:TelegramNativeDraft;attemptKey:string}
+    |{kind:'CLT_MARGIN';account:TelegramAccount;draft:TelegramNativeDraft;attemptKey:string};
+async function telegramAccountStillValid(db:PrismaClient,config:BotConfig,chatId:string,account:TelegramAccount):Promise<boolean>{
+    if(config.ownerTenant && account.tenantId!==config.ownerTenant)return false;
+    const current=await activeBot(db,account.tenantId);
+    if(!current?.registered||botId(current)!==botId(config)||!(await company(db,account.tenantId)).enabled)return false;
+    const linked=await binding(db,account.tenantId,account.partnerId,current);
+    if(!linked||linked.chatId!==chatId||linked.linkedAt!==account.linkedAt)return false;
+    const partner=await db.partner.findFirst({where:{id:account.partnerId,tenantId:account.tenantId,status:'ATIVO',deletedAt:null,tenant:{status:'ACTIVE',deletedAt:null}}});
+    if(!partner)return false;
+    // A chat binding is not a substitute for current portal access. Revoking
+    // every portal access for a partner must disable bank consultations here.
+    const access=await db.partnerPortalAccess.findFirst({
+        where:{tenantId:account.tenantId,partnerId:account.partnerId,active:true},
+        select:{id:true},
+    });
+    return !!access;
+}
 async function handleProposalQuery(db: PrismaClient, config: BotConfig, msg: any) {
     if (!Number.isSafeInteger(msg.message_id)) return;
     const chatId = String(msg.chat.id);
@@ -301,11 +342,31 @@ async function handleProposalQuery(db: PrismaClient, config: BotConfig, msg: any
         const row = await tx.systemConfig.findUnique({ where: { id: stateId } });
         let state: ProposalQueryState = row ? decrypt<ProposalQueryState>(row.configValue) : { phase: 'MENU', expires: 0 };
         if (state.expires < Date.now()) state = { phase: 'MENU', expires: 0 };
+        if (state.pendingPdf?.expires && state.pendingPdf.expires<Date.now()) { state.pendingPdf=undefined;state.phase='PDF_WAIT'; }
         const text = String(msg.text || '').trim();
         const command = text.toLocaleLowerCase('pt-BR').replace(/^\/(start|menu|consultar)(?:@\w+)?$/, '/$1');
-        let response = 'Selecione Consultar proposta para pesquisar por número ou CPF. O atendimento está disponível no portal da empresa.';
-        let keyboard = [['Consultar proposta']];
+        let response = 'Conecte seu Telegram ao Portal do Parceiro para iniciar.';
+        let keyboard: string[][] = [['👤 Trocar parceiro']];
         let htmlMode = false;
+        let pdfWork:TelegramPdfWork|undefined;
+        const takeQuerySlot=async():Promise<boolean>=>{
+            if(!state.selected)return false;
+            const rateKey='TELEGRAM_NATIVE_RATE_V1_'+hash(chatId+':'+state.selected.partnerId).slice(0,32);
+            const oldRate=await tx.systemConfig.findUnique({
+                where:{tenantId_configKey:{tenantId:state.selected.tenantId,configKey:rateKey}},
+            });
+            const limit=oldRate?JSON.parse(oldRate.configValue):null;
+            const active=limit&&typeof limit.since==='number'&&limit.since>Date.now()-15*60_000;
+            const previousCount=active?Number(limit.count)||0:0;
+            if(previousCount>=10)return false;
+            await tx.systemConfig.upsert({
+                where:{tenantId_configKey:{tenantId:state.selected.tenantId,configKey:rateKey}},
+                create:{tenantId:state.selected.tenantId,configKey:rateKey,
+                    configValue:JSON.stringify({since:active?limit.since:Date.now(),count:previousCount+1})},
+                update:{configValue:JSON.stringify({since:active?limit.since:Date.now(),count:previousCount+1})},
+            });
+            return true;
+        };
         const valid = async (account: TelegramAccount) => {
             if (config.ownerTenant && account.tenantId !== config.ownerTenant) return false;
             const current = await activeBot(tx, account.tenantId);
@@ -328,6 +389,48 @@ async function handleProposalQuery(db: PrismaClient, config: BotConfig, msg: any
             if ((page + 1) * 8 < state.choices!.length) keyboard.push(['Mais empresas']);
             keyboard.push(['Menu']);
         };
+        const showMain = () => {
+            const menu=telegramMainMenu(state.selected?.label||'');
+            state.phase='MENU';state.section='ROOT';state.postSelection=undefined;state.pendingPdf=undefined;state.native=undefined;state.cltMarginReady=undefined;
+            response=menu.response;keyboard=menu.keyboard;
+        };
+        const showProduct = (section:Exclude<TelegramProductSection,'ROOT'>) => {
+            const menu=telegramSectionMenu(section);
+            state.phase='PRODUCT';state.section=section;state.pendingPdf=undefined;state.native=undefined;state.cltMarginReady=undefined;
+            response=menu.response;keyboard=menu.keyboard;
+        };
+        const openPortal = (target: ReturnType<typeof telegramSimulationTarget>|'PROFILE') => {
+            const link=telegramPortalLink(target!,process.env.APP_URL||'https://sentinelconsig.com.br');
+            response='✅ Seu cadastro está vinculado. Para consultar condições e salvar cotações no Sentinel, entre no Portal do Parceiro com sua própria senha:\n\n'+link+
+                '\n\nOs bancos aparecem conforme as regras e integrações habilitadas na empresa. As simulações não são aprovações bancárias.';
+            const section=state.section||'CLT';
+            const menu=telegramSectionMenu(section==='ROOT'?'CLT':section);
+            keyboard=menu.keyboard;state.phase='PRODUCT';
+        };
+        const chooseAccounts=async (after:'MENU'|'QUERY')=>{
+            const bindings=await tx.systemConfig.findMany({ where: { configKey: { startsWith: BINDING }, ...(config.ownerTenant ? { tenantId: config.ownerTenant } : {}), tenant: { status: 'ACTIVE', deletedAt: null } } });
+            const accounts:TelegramAccount[]=[];
+            for(const candidate of bindings){
+                if(!candidate.tenantId)continue;
+                const recipient=decrypt<Binding>(candidate.configValue);
+                if(recipient.chatId!==chatId)continue;
+                const account:TelegramAccount={tenantId:candidate.tenantId,partnerId:candidate.configKey.slice(BINDING.length),label:'',linkedAt:recipient.linkedAt};
+                if(!await valid(account))continue;
+                const partner=await tx.partner.findFirst({where:{id:account.partnerId,tenantId:account.tenantId},include:{tenant:{include:{whiteLabel:true}}}});
+                if(!partner)continue;
+                account.label=`${partner.tenant.whiteLabel?.companyName||partner.tenant.tradeName||partner.tenant.name} · ${partner.name} (${partner.code})`.replace(/[\\r\\n]/g,' ').slice(0,160);
+                accounts.push(account);
+            }
+            accounts.sort((a,b)=>a.label.localeCompare(b.label));
+            state={phase:'COMPANY',choices:accounts,page:0,expires:0,postSelection:after};
+            if(!accounts.length){
+                response='Para usar o Sentinel Conecta, vincule seu Telegram em Meu cadastro no Portal do Parceiro. A empresa também precisa habilitar a integração.';
+                keyboard=[['👤 Trocar parceiro']];
+            }else if(accounts.length===1){
+                state.selected=accounts[0];
+                if(after==='QUERY')method();else showMain();
+            }else showCompanies();
+        };
         const scope = (account: TelegramAccount): Prisma.ProposalWhereInput => ({ tenantId: account.tenantId, partnerId: account.partnerId, deletedAt: null });
         const detail = async (id: string) => {
             const proposal = await tx.proposal.findFirst({ where: { ...scope(state.selected!), id }, include });
@@ -347,38 +450,227 @@ async function handleProposalQuery(db: PrismaClient, config: BotConfig, msg: any
             state.results = undefined;
             keyboard = [['Número da proposta', 'CPF do cliente'], ['Trocar empresa', 'Menu']];
         };
-        if (['menu', '/menu', '/start'].includes(command)) {
-            state = { phase: 'MENU', expires: 0 };
-        } else if (['consultar proposta', '/consultar', 'trocar empresa'].includes(command)) {
-            const bindings = await tx.systemConfig.findMany({ where: { configKey: { startsWith: BINDING }, ...(config.ownerTenant ? { tenantId: config.ownerTenant } : {}), tenant: { status: 'ACTIVE', deletedAt: null } } });
-            const accounts: TelegramAccount[] = [];
-            for (const candidate of bindings) {
-                if (!candidate.tenantId) continue;
-                const recipient = decrypt<Binding>(candidate.configValue);
-                if (recipient.chatId !== chatId) continue;
-                const account: TelegramAccount = { tenantId: candidate.tenantId, partnerId: candidate.configKey.slice(BINDING.length), label: '', linkedAt: recipient.linkedAt };
-                if (!await valid(account)) continue;
-                const partner = await tx.partner.findFirst({ where: { id: account.partnerId, tenantId: account.tenantId }, include: { tenant: { include: { whiteLabel: true } } } });
-                if (!partner) continue;
-                account.label = `${partner.tenant.whiteLabel?.companyName || partner.tenant.tradeName || partner.tenant.name} · ${partner.name} (${partner.code})`.replace(/[\r\n]/g, ' ').slice(0, 160);
-                accounts.push(account);
-            }
-            accounts.sort((a, b) => a.label.localeCompare(b.label));
-            state = { phase: 'COMPANY', choices: accounts, page: 0, expires: 0 };
-            if (!accounts.length) response = 'Para consultar propostas, vincule seu Telegram em Meu cadastro no portal da empresa. A empresa precisa habilitar os avisos Telegram.';
-            else if (accounts.length === 1) { state.selected = accounts[0]; method(); }
-            else showCompanies();
+        if(state.daycovalPrints&&state.daycovalPrints.expires<Date.now())state.daycovalPrints=undefined;
+        const printMatch=text.match(/^PRINT\s+(\d{1,4})$/i);
+        const menuChoice=telegramMenuAction(text,state.phase==='PRODUCT'?(state.section||'ROOT'):'ROOT',state.phase==='PRODUCT'||state.phase==='MENU');
+        if (['menu','/menu','/start'].includes(command) || menuChoice==='HOME') {
+            if(state.selected && await valid(state.selected))showMain();
+            else await chooseAccounts('MENU');
+        } else if (['/consultar'].includes(command) || menuChoice==='QUERY') {
+            if(state.selected && await valid(state.selected))method();
+            else await chooseAccounts('QUERY');
+        } else if(menuChoice==='SWITCH'){
+            await chooseAccounts('MENU');
         } else if (state.phase === 'COMPANY' && state.choices?.length) {
             if (command === 'mais empresas') state.page = Math.min(Math.floor((state.choices.length - 1) / 8), (state.page || 0) + 1);
             else if (command === 'empresas anteriores') state.page = Math.max(0, (state.page || 0) - 1);
             else if (/^[1-8]$/.test(text)) {
                 const chosen = state.choices[(state.page || 0) * 8 + Number(text) - 1];
-                if (chosen && await valid(chosen)) { state.selected = chosen; method(); }
+                if (chosen && await valid(chosen)) { state.selected = chosen; if(state.postSelection==='QUERY')method();else showMain(); }
             }
             if (state.phase === 'COMPANY') showCompanies();
         } else if (state.selected && await valid(state.selected)) {
             keyboard = [['Número da proposta', 'CPF do cliente'], ['Trocar empresa', 'Menu']];
-            if (command === 'número da proposta') { state.phase = 'NUMBER'; response = 'Digite o número completo da proposta.'; }
+            if(printMatch){
+                const batch=state.daycovalPrints,account=state.selected;
+                const chosen=batch?.items[Number(printMatch[1])-1];
+                if(!batch||batch.expires<Date.now()||batch.account.tenantId!==account.tenantId||batch.account.partnerId!==account.partnerId||batch.account.linkedAt!==account.linkedAt||!chosen){
+                    response='Imagem não disponível ou consulta expirada. Faça uma nova simulação pelo extrato.';
+                }else if(!(await takeQuerySlot())){
+                    response='Limite de consultas atingido neste intervalo.';
+                }else{
+                    pdfWork={kind:'PRINT',account,data:chosen};
+                    response='🖼 Gerando imagem da condição Daycoval selecionada.';
+                }
+                keyboard=telegramSectionMenu('PORT').keyboard;
+            }else if(msg.document){
+                if(state.phase!=='PDF_WAIT'||state.section!=='PORT'){
+                    response='Para enviar um extrato INSS, abra Portabilidade INSS → Simular pelo extrato e siga as orientações. O documento não foi baixado.';
+                    keyboard=telegramSectionMenu('PORT').keyboard;
+                }else {
+                    try{
+                        validateTelegramPdfDocument(msg.document);
+                        state.phase='PDF_PROCESSING';
+                        response='📄 PDF recebido. Vou conferir o documento antes de calcular. Não envie outro arquivo enquanto este estiver sendo analisado.';
+                        keyboard=[['🏠 Menu principal']];
+                        pdfWork={kind:'READ',account:state.selected!,document:msg.document};
+                    }catch{
+                        response='Envie um arquivo PDF textual INSS de até 5 MB, usando a opção Documento. Não envie imagens, prints ou PDFs protegidos por senha.';
+                        keyboard=[['🏠 Menu principal']];
+                    }
+                }
+            } else if (state.phase==='PDF_SELECT' && state.pendingPdf) {
+                const review=state.pendingPdf;
+                const indices=parseTelegramSelectedContracts(text,review.review.contracts.length);
+                if(indices){
+                    state.phase='PDF_CONFIRM';
+                    review.selectedIndices=indices;
+                    response='Contratos selecionados: '+indices.map(i=>i+1).join(', ')+
+                      '\n\nConfirme que o titular autorizou esta consulta e informe se ele é analfabeto. Isso influencia a elegibilidade nos bancos. Nenhuma contratação será realizada.';
+                    keyboard=[['✅ Autorizado · NÃO analfabeto'],['✅ Autorizado · Analfabeto'],['🏠 Menu principal']];
+                }else {
+                    response='Digite TODOS para incluir todos os contratos ou informe números distintos de 1 a '+review.review.contracts.length+' separados por vírgula.\n\n'+telegramPdfReviewText(review.review);
+                    keyboard=[['✅ Simular todos os contratos'],['🏠 Menu principal']];
+                }
+            } else if(state.phase==='PDF_CONFIRM' && state.pendingPdf?.selectedIndices?.length){
+                const answer=normalizeTelegramMenuInput(text);
+                const illiterate=answer==='autorizado nao analfabeto'?'NO':answer==='autorizado analfabeto'?'YES':null;
+                if(!illiterate){
+                    response='Antes da simulação, confirme a autorização do titular e selecione se ele é analfabeto.';
+                    keyboard=[['✅ Autorizado · NÃO analfabeto'],['✅ Autorizado · Analfabeto'],['🏠 Menu principal']];
+                }else if(!(await takeQuerySlot())){
+                    response='Limite de consultas atingido neste intervalo. Aguarde alguns minutos antes de confirmar os contratos; nenhuma instituição foi consultada.';
+                    keyboard=[['✅ Autorizado · NÃO analfabeto'],['✅ Autorizado · Analfabeto'],['🏠 Menu principal']];
+                }else{
+                    pdfWork={kind:'CALCULATE',account:state.selected!,review:state.pendingPdf.review,
+                        indices:state.pendingPdf.selectedIndices,illiterate,attemptKey:randomBytes(16).toString('hex')};
+                    // The consultation identifiers are deleted from the encrypted
+                    // chat state before any calls to bank APIs leave this process.
+                    state.pendingPdf=undefined;
+                    state.daycovalPrintAttempt=pdfWork.attemptKey;state.daycovalPrints=undefined;
+                    state.phase='PRODUCT';state.section='PORT';
+                    response='🔎 Conferência registrada. Vou calcular TODOS os contratos selecionados nas planilhas e consultar as integrações bancárias habilitadas. Cada contrato receberá seu próprio resultado. Nenhuma contratação será realizada.';
+                    keyboard=telegramSectionMenu('PORT').keyboard;
+                }
+            } else if(menuChoice==='CLT'||menuChoice==='FGTS'||menuChoice==='INSS'||menuChoice==='PORT'){
+                showProduct(menuChoice);
+            }else if(menuChoice==='EXTRACT'){
+                state.phase='PDF_WAIT';state.section='PORT';state.pendingPdf=undefined;
+                keyboard=[['🏠 Menu principal']];
+                response='📄 Envie agora o extrato de empréstimos INSS em PDF textual (até 5 MB, máximo 20 páginas).'+
+                  '\n\nO titular deve ter autorizado a consulta. O bot apenas lê o documento em memória, extrai os contratos para conferência e calcula estimativas das planilhas ativas. O PDF original não é guardado no Sentinel.'+
+                  '\n\nDepois de conferir os contratos, responda TODOS para simular todos de uma vez ou selecione números específicos. Informe também se o titular é analfabeto. Para cancelar, toque em Menu principal.';
+            }else if(state.phase==='PDF_WAIT'){
+                response='Envie um extrato INSS em formato PDF textual de até 5 MB como documento. Se a seleção anterior expirou, envie o arquivo novamente.';
+                keyboard=[['🏠 Menu principal']];
+            }else if(state.phase==='PDF_PROCESSING'){
+                response='Seu extrato está sendo analisado. Aguarde a lista de contratos ou volte ao Menu principal para cancelar.';
+                keyboard=[['🏠 Menu principal']];
+            }else if(state.phase==='CLT_LOADING'){
+                response='A consulta CLT está em andamento. Aguarde o retorno dos bancos antes de solicitar outra simulação.';
+                keyboard=[['🏠 Menu principal']];
+            }else if(state.phase==='CLT_OPTIONS'&&state.native){
+                const selection=normalizeTelegramMenuInput(text);
+                const consulted=state.native;
+                const options=state.cltMarginReady?cltConsultationOptions():[['🔄 Atualizar margem CLT'],['🏠 Menu principal']];
+                if(consulted.expires<Date.now()){
+                    state.native=undefined;state.cltMarginReady=false;state.phase='PRODUCT';
+                    response='A consulta de margem expirou. Inicie uma nova consulta CLT para usar valores atuais.';
+                    keyboard=telegramSectionMenu('CLT').keyboard;
+                }else if(selection==='simular margem cheia'&&state.cltMarginReady){
+                    if(!(await takeQuerySlot())){
+                        response='Limite de dez consultas a cada quinze minutos atingido. Aguarde antes de consultar os bancos novamente.';
+                        keyboard=options;
+                    }else{
+                    pdfWork={kind:'NATIVE',account:state.selected!,
+                        draft:continueTelegramCltSimulation(consulted,'FULL'),attemptKey:randomBytes(16).toString('hex')};
+                    state.native={...consulted,expires:Date.now()+10*60_000};
+                    response='💰 Calculando as condições com a margem oficial de cada banco compatível. A Happy exige um valor explícito e será apresentada como pendente, não receberá valor fictício.';
+                    keyboard=options;
+                    }
+                }else if(selection==='escolher parcela ou valor'&&state.cltMarginReady){
+                    state.native=continueTelegramCltSimulation(consulted,'CUSTOM');state.phase='SIM_INPUT';
+                    response=telegramNativePrompt(state.native);keyboard=[['🏠 Menu principal']];
+                }else if(selection==='atualizar margem clt'){
+                    if(!(await takeQuerySlot())){
+                        response='Limite de dez consultas a cada quinze minutos atingido. Aguarde antes de atualizar as margens.';
+                        keyboard=options;
+                    }else{
+                    const fresh={...consulted,cltStage:'CONSULT' as const,index:3,expires:Date.now()+10*60_000};
+                    state.native=fresh;state.phase='CLT_LOADING';state.cltMarginReady=false;
+                    pdfWork={kind:'CLT_MARGIN',account:state.selected!,draft:fresh,attemptKey:randomBytes(16).toString('hex')};
+                    response='🔍 Atualizando vínculos, margem e autorizações nos canais bancários habilitados. Nenhum SMS foi solicitado automaticamente.';
+                    keyboard=[['🏠 Menu principal']];
+                    }
+                }else{
+                    response=state.cltMarginReady?
+                        'Escolha 💰 Simular margem cheia, ✏️ Escolher parcela ou valor, ou 🔄 Atualizar margem CLT.':
+                        'Ainda não há margem positiva confirmada. Confira a autorização informada por cada banco e selecione 🔄 Atualizar margem CLT.';
+                    keyboard=options;
+                }
+            }else if(state.phase==='SIM_INPUT'&&state.native){
+                const next=acceptTelegramNativeAnswer(state.native,text);
+                if('error' in next){
+                    response=next.error;keyboard=[['🏠 Menu principal']];
+                }else{
+                    state.native=next.draft;
+                    if(next.finished){
+                        state.phase='SIM_CONFIRM';
+                        response=telegramNativeSummary(next.draft);
+                        keyboard=[[next.draft.product==='CLT'&&next.draft.cltStage==='CONSULT'?'✅ Consultar margem CLT':'✅ Confirmar simulação'],['🏠 Menu principal']];
+                    }else{
+                        response=telegramNativePrompt(next.draft);
+                        keyboard=[['🏠 Menu principal']];
+                    }
+                }
+            }else if(state.phase==='SIM_CONFIRM'&&state.native){
+                const consultCLT=state.native.product==='CLT'&&state.native.cltStage==='CONSULT';
+                const expected=consultCLT?'consultar margem clt':'confirmar simulacao';
+                if(normalizeTelegramMenuInput(text)===expected){
+                    // Includes margin consultations, full-margin quotes and custom queries.
+                    if(!(await takeQuerySlot())){
+                        response='Limite de consultas desta empresa/parceiro atingido neste intervalo. Aguarde alguns minutos antes de solicitar outra simulação. Nenhum banco foi consultado.';
+                        keyboard=[['🏠 Menu principal']];
+                    }else{
+                        const draft=state.native;
+                        const attemptKey=randomBytes(16).toString('hex');
+                        pdfWork=consultCLT?
+                            {kind:'CLT_MARGIN',account:state.selected!,draft,attemptKey}:
+                            {kind:'NATIVE',account:state.selected!,draft,attemptKey};
+                        if(consultCLT){
+                            state.phase='CLT_LOADING';state.cltMarginReady=false;
+                            response='🔍 Consultando vínculos, margem e autorizações nas integrações bancárias habilitadas. Nenhuma autorização ou SMS será disparado automaticamente.';
+                            keyboard=[['🏠 Menu principal']];
+                        }else if(draft.product==='CLT'){
+                            state.native={...draft,cltStage:'CONSULT',index:3,
+                                values:{cpf:draft.values.cpf,name:draft.values.name,phone:draft.values.phone},
+                                expires:Date.now()+10*60_000};
+                            state.phase='CLT_OPTIONS';
+                            response='🔎 Calculando com o valor e prazo escolhidos. Vou mostrar o resultado e a pendência de cada instituição.';
+                            keyboard=cltConsultationOptions();
+                        }else{
+                            const section=state.section||'INSS';
+                            state.native=undefined;state.phase='PRODUCT';
+                            response='🔎 Consulta confirmada. Verificando as instituições habilitadas da sua empresa. '+
+                                'O resultado chegará nesta conversa; algumas instituições podem exigir autorização adicional.';
+                            keyboard=telegramSectionMenu(section==='ROOT'?'INSS':section).keyboard;
+                        }
+                    }
+                }else{
+                    response='A consulta ainda não foi enviada aos bancos. Confirme a autorização do titular para prosseguir ou use Menu principal para cancelar.';
+                    keyboard=[[consultCLT?'✅ Consultar margem CLT':'✅ Confirmar simulação'],['🏠 Menu principal']];
+                }
+            }else if(menuChoice==='CLIENT'){
+                const access=await tx.partnerPortalAccess.findFirst({
+                    where:{tenantId:state.selected!.tenantId,partnerId:state.selected!.partnerId,active:true},
+                    select:{id:true},
+                });
+                if(!access){
+                    response='O acesso ao Portal do Parceiro está inativo. Solicite ao gestor a reativação antes de consultar vínculos e margem CLT.';
+                    keyboard=telegramSectionMenu('CLT').keyboard;
+                }else{
+                    state.native=beginTelegramNativeSimulation({product:'CLT'});
+                    state.section='CLT';state.phase='SIM_INPUT';state.pendingPdf=undefined;state.cltMarginReady=false;
+                    response=telegramNativePrompt(state.native);
+                    keyboard=[['🏠 Menu principal']];
+                }
+            }else if(telegramSimulationTarget(state.section||'ROOT',menuChoice)){
+                const access=await tx.partnerPortalAccess.findFirst({
+                    where:{tenantId:state.selected!.tenantId,partnerId:state.selected!.partnerId,active:true},
+                    select:{id:true},
+                });
+                if(!access){
+                    response='O acesso de simulação deste parceiro está inativo. Solicite ao gestor a reativação do acesso ao Portal do Parceiro antes de consultar bancos pelo Telegram.';
+                    keyboard=telegramSectionMenu(state.section==='ROOT'?'INSS':state.section||'INSS').keyboard;
+                }else{
+                    const target=telegramSimulationTarget(state.section||'ROOT',menuChoice)!;
+                    state.native=beginTelegramNativeSimulation(target);
+                    state.section=target.product==='CLT'?'CLT':target.product==='FGTS'?'FGTS':target.operation==='PORT'||target.operation==='PORT_REFIN'?'PORT':'INSS';
+                    state.phase='SIM_INPUT';state.pendingPdf=undefined;
+                    response=telegramNativePrompt(state.native);
+                    keyboard=[['🏠 Menu principal']];
+                }
+            }else if (command === 'número da proposta') { state.phase = 'NUMBER'; response = 'Digite o número completo da proposta.'; }
             else if (command === 'cpf do cliente') { state.phase = 'CPF'; response = 'Digite o CPF completo do cliente, com ou sem pontuação.'; }
             else if (state.phase === 'RESULTS' && state.results && /^\d{1,2}$/.test(text)) {
                 const id = state.results[Number(text) - 1];
@@ -402,12 +694,221 @@ async function handleProposalQuery(db: PrismaClient, config: BotConfig, msg: any
             } else method();
         } else {
             state = { phase: 'MENU', expires: 0 };
-            response = 'Selecione Consultar proposta para começar. Se o vínculo mudou, conecte novamente pelo portal da empresa.';
+            response = 'Para acessar os produtos, conecte seu Telegram em Meu cadastro no Portal do Parceiro. Depois, envie /start.';
+            keyboard=[['👤 Trocar parceiro']];
         }
         state.expires = Date.now() + 10 * 60_000;
         await tx.systemConfig.upsert({ where: { id: stateId }, create: { id: stateId, configKey: 'TELEGRAM_PROPOSAL_QUERY_V1', configValue: encrypt(state), isSecret: true }, update: { configValue: encrypt(state) } });
         await tx.systemConfig.create({ data: { id: receiptId, configKey: 'TELEGRAM_QUERY_RECEIPT_V1', configValue: 'done', isSecret: true } });
-        return { response, keyboard, htmlMode };
+        return { response, keyboard, htmlMode, pdfWork };
     }, { isolationLevel: 'Serializable', maxWait: 3000, timeout: 15000 });
-    if (result) await telegram(config, 'sendMessage', { chat_id: chatId, text: result.response, ...(result.htmlMode ? { parse_mode: 'HTML' } : {}), reply_markup: { keyboard: result.keyboard.map(row => row.map(text => ({ text }))), resize_keyboard: true }, protect_content: true });
+    if(!result)return;
+    await telegram(config,'sendMessage',{chat_id:chatId,text:result.response,
+        ...(result.htmlMode?{parse_mode:'HTML'}:{}),
+        reply_markup:{keyboard:result.keyboard.map(row=>row.map(text=>({text}))),resize_keyboard:true},
+        protect_content:true});
+    const job=result.pdfWork;
+    if(!job)return;
+    // No PDF download, external Telegram request or workbook calculation runs under Prisma transaction.
+    if(!await telegramAccountStillValid(db,config,chatId,job.account))return;
+    if(job.kind==='PRINT'){
+        try{
+            if(await telegramAccountStillValid(db,config,chatId,job.account))await sendTelegramDaycovalPrint(config.token,chatId,job.data);
+        }catch{
+            if(await telegramAccountStillValid(db,config,chatId,job.account))await telegram(config,'sendMessage',{chat_id:chatId,text:'Não foi possível gerar ou enviar a imagem. O resultado da simulação continua disponível no portal.',protect_content:true});
+        }
+        return;
+    }
+    if(job.kind==='CLT_MARGIN'){
+        try{
+            const partner=await db.partner.findFirst({
+                where:{id:job.account.partnerId,tenantId:job.account.tenantId,status:'ATIVO',deletedAt:null},
+                select:{id:true,name:true,code:true},
+            });
+            if(!partner)return;
+            const output=await executeTelegramCltMargin(db,job.account.tenantId,partner,job.draft);
+            if(!await telegramAccountStillValid(db,config,chatId,job.account))return;
+            const previous=await db.systemConfig.findUnique({where:{id:stateId}});
+            if(!previous)return;
+            const pending=decrypt<ProposalQueryState>(previous.configValue);
+            if(pending.phase!=='CLT_LOADING'||pending.selected?.partnerId!==job.account.partnerId||
+                pending.selected?.tenantId!==job.account.tenantId||pending.selected?.linkedAt!==job.account.linkedAt)return;
+            const updated={...pending,phase:'CLT_OPTIONS' as const,cltMarginReady:output.hasMargin,
+                native:{...job.draft,expires:Date.now()+10*60_000},expires:Date.now()+10*60_000};
+            const changed=await db.systemConfig.updateMany({
+                where:{id:stateId,configValue:previous.configValue},
+                data:{configValue:encrypt(updated)},
+            });
+            if(changed.count!==1)return;
+            // Only the calculated bank responses are shareable; the client input and
+            // authorization flow remain protected.
+            for(const line of output.messages)
+                await telegram(config,'sendMessage',{chat_id:chatId,text:line,protect_content:false});
+            await telegram(config,'sendMessage',{chat_id:chatId,
+                text:output.hasMargin?'Escolha uma opção para continuar com a margem já consultada.':'Para simular, primeiro é necessário confirmar margem positiva em pelo menos uma instituição.',
+                reply_markup:{keyboard:(output.hasMargin?cltConsultationOptions():[['🔄 Atualizar margem CLT'],['🏠 Menu principal']]).map(row=>row.map(text=>({text}))),resize_keyboard:true},
+                protect_content:true});
+        }catch{
+            if(!await telegramAccountStillValid(db,config,chatId,job.account))return;
+            const previous=await db.systemConfig.findUnique({where:{id:stateId}});
+            if(previous){
+                const pending=decrypt<ProposalQueryState>(previous.configValue);
+                if(pending.phase==='CLT_LOADING'&&pending.selected?.partnerId===job.account.partnerId)
+                    await db.systemConfig.updateMany({where:{id:stateId,configValue:previous.configValue},
+                        data:{configValue:encrypt({...pending,phase:'CLT_OPTIONS',cltMarginReady:false})}});
+            }
+            await telegram(config,'sendMessage',{chat_id:chatId,
+                text:'Não consegui concluir a consulta das margens no momento. Nenhuma margem foi presumida. Atualize a consulta ou procure a mesa para conferir as autorizações.',
+                reply_markup:{keyboard:[[{text:'🔄 Atualizar margem CLT'}],[{text:'🏠 Menu principal'}]],resize_keyboard:true},
+                protect_content:true});
+        }
+        return;
+    }
+    if(job.kind==='NATIVE'){
+        try{
+            const partner=await db.partner.findFirst({
+                where:{id:job.account.partnerId,tenantId:job.account.tenantId,status:'ATIVO',deletedAt:null},
+                select:{id:true,name:true,code:true},
+            });
+            if(!partner)return;
+            const output=await executeTelegramNativeSimulation(
+                db,job.account.tenantId,partner,job.draft,job.attemptKey,
+            );
+            if(!await telegramAccountStillValid(db,config,chatId,job.account))return;
+            for(const text of output.messages)
+                await telegram(config,'sendMessage',{chat_id:chatId,text,protect_content:false});
+        }catch{
+            if(await telegramAccountStillValid(db,config,chatId,job.account))
+                await telegram(config,'sendMessage',{
+                    chat_id:chatId,
+                    text:'Não foi possível concluir esta simulação no momento. Nenhuma contratação foi realizada. '+
+                        'Revise as condições ou tente novamente. Se o banco exigir autorização, procure a mesa da empresa.',
+                    protect_content:true,
+                });
+        }
+        return;
+    }
+    if(job.kind==='READ'){
+        let review:TelegramPdfReview|undefined;
+        try{
+            const bytes=await downloadTelegramPdf(config.token,job.document);
+            review=await readTelegramInssPdf(bytes);
+        }catch(error){
+            // Do not log/document personally identifiable values, raw API errors
+            // (which may contain tokens), or the customer PDF. Only report stage.
+            console.warn('[telegram-pdf] failed stage:',telegramPdfErrorCode(error));
+            const row=await db.systemConfig.findUnique({where:{id:stateId}});
+            if(row){
+                const state=decrypt<ProposalQueryState>(row.configValue);
+                if(state.phase==='PDF_PROCESSING' && state.selected?.tenantId===job.account.tenantId &&
+                    state.selected.partnerId===job.account.partnerId){
+                    const update={...state,phase:'PDF_WAIT' as const,pendingPdf:undefined,expires:Date.now()+10*60_000};
+                    await db.systemConfig.updateMany({where:{id:stateId,configValue:row.configValue},data:{configValue:encrypt(update)}});
+                }
+            }
+            await telegram(config,'sendMessage',{chat_id:chatId,
+                text:telegramPdfErrorMessage(error),
+                protect_content:true});
+            return;
+        }
+        const row=await db.systemConfig.findUnique({where:{id:stateId}});
+        if(!row)return;
+        const state=decrypt<ProposalQueryState>(row.configValue);
+        if(state.phase!=='PDF_PROCESSING'||state.selected?.tenantId!==job.account.tenantId||
+            state.selected.partnerId!==job.account.partnerId||state.selected.linkedAt!==job.account.linkedAt)return;
+        const updated={...state,phase:'PDF_SELECT' as const,pendingPdf:{review,expires:Date.now()+TELEGRAM_PDF_TTL_MS},
+            expires:Date.now()+TELEGRAM_PDF_TTL_MS};
+        const claim=await db.systemConfig.updateMany({
+            where:{id:stateId,configValue:row.configValue},
+            data:{configValue:encrypt(updated)},
+        });
+        if(claim.count===1 && await telegramAccountStillValid(db,config,chatId,job.account))
+            await telegram(config,'sendMessage',{chat_id:chatId,
+                text:telegramPdfReviewText(review),
+                reply_markup:{keyboard:[[{text:'✅ Simular todos os contratos'}],[{text:'🏠 Menu principal'}]],resize_keyboard:true},protect_content:true});
+        return;
+    }
+    const calculate=async()=>{
+    let sheets:Awaited<ReturnType<typeof calculateTelegramInssQuotes>>|null=null;
+    let integration:Awaited<ReturnType<typeof calculateTelegramInssOfficialQuotes>>|null=null;
+    const partner=await db.partner.findFirst({
+        where:{id:job.account.partnerId,tenantId:job.account.tenantId,status:'ATIVO',deletedAt:null},
+        select:{id:true,name:true,code:true},
+    });
+    if(!partner)return;
+    // Independent margin consultation runs concurrently with the portability batch.
+    const marginTask=calculateTelegramInssMarginQuotes(
+        db,job.account.tenantId,partner,job.review,job.illiterate,job.attemptKey)
+        .catch(()=>undefined);
+    // First consult other banks; their *completed* status determines whether
+    // installments >= R$ 50 may be routed to Daycoval as a fallback.
+    try{
+        integration=await calculateTelegramInssOfficialQuotes(
+            db,job.account.tenantId,partner,job.review,job.indices,job.illiterate,job.attemptKey,{
+                onProgress:async(done,total)=>{
+                    if(!await telegramAccountStillValid(db,config,chatId,job.account))return;
+                    await telegram(config,'sendMessage',{
+                        chat_id:chatId,
+                        text:'⏳ INSS: '+done+' de '+total+' contratos analisados. Ainda consultando os demais bancos.',
+                        protect_content:true});
+                },
+            });
+    }catch{
+        // No invented rejections or approvals when a provider fails.
+    }
+    if(!await telegramAccountStillValid(db,config,chatId,job.account))return;
+    try{
+        sheets=await calculateTelegramInssQuotes(
+            db,job.account.tenantId,job.review,job.indices,job.illiterate,
+            undefined,integration?.contracts||[]);
+    }catch{
+        // An unavailable documentary workbook must not hide official quotes.
+    }
+    if(!await telegramAccountStillValid(db,config,chatId,job.account))return;
+    const margin=await marginTask;
+    if(!await telegramAccountStillValid(db,config,chatId,job.account))return;
+    let printAvailable=false;
+    try{
+        const items=telegramDaycovalPrints(job.review,sheets?.quotes||[]);
+        const previous=await db.systemConfig.findUnique({where:{id:stateId}});
+        if(items.length&&previous){
+            const state=decrypt<ProposalQueryState>(previous.configValue);
+            if(state.expires>Date.now()&&state.daycovalPrintAttempt===job.attemptKey&&state.selected?.tenantId===job.account.tenantId&&state.selected.partnerId===job.account.partnerId&&state.selected.linkedAt===job.account.linkedAt){
+                const updated={...state,daycovalPrints:{account:job.account,expires:Date.now()+TELEGRAM_PDF_TTL_MS,items},expires:Date.now()+TELEGRAM_PDF_TTL_MS};
+                const claimed=await db.systemConfig.updateMany({where:{id:stateId,configValue:previous.configValue},data:{configValue:encrypt(updated)}});
+                printAvailable=claimed.count===1;
+            }
+        }
+    }catch{/* Printing must not block calculated financial results. */}
+    const report=formatTelegramInssPortfolio(
+        job.review,job.indices,sheets?.quotes||[],integration?.contracts||[],margin,printAvailable);
+    if(!sheets||!integration)report.push('⚠️ '+(!sheets?'Cálculo documental ':'')+
+        (!sheets&&!integration?'e ':'')+(!integration?'integrações bancárias ':'')+
+        'não concluído(s) nesta consulta. Verifique no Portal; isso não significa recusa.');
+    if(sheets?.unavailableBanks.length)
+        report.push('ℹ️ Planilhas sem cotação: '+sheets.unavailableBanks.join('; ').slice(0,1100));
+    // The portfolio formatter masks identifying numbers. Keep the results
+    // copyable so the partner can share the estimates with the customer.
+    for(const text of report)
+        await telegram(config,'sendMessage',{chat_id:chatId,text,protect_content:false});
+    if(await telegramAccountStillValid(db,config,chatId,job.account))
+        await telegram(config,'sendMessage',{chat_id:chatId,
+            text:'✅ Consulta concluída para os contratos selecionados, sem contratação nem aprovação bancária. O histórico apresenta as cotações positivas das APIs. Para conferir detalhes adicionais:\n'+
+              telegramPortalLink({product:'INSS',operation:'PORT_REFIN'},process.env.APP_URL||'https://sentinelconsig.com.br'),
+            protect_content:false});
+    };
+    const safeCalculate=async()=>{
+      try{await calculate();}
+      catch{
+        console.warn('[telegram-inss] calculation stage failed');
+        try{
+          if(await telegramAccountStillValid(db,config,chatId,job.account))
+            await telegram(config,'sendMessage',{chat_id:chatId,
+              text:'⚠️ A simulação INSS não foi concluída integralmente. Nenhuma contratação foi realizada. Tente novamente ou consulte a mesa.',protect_content:true});
+        }catch{ /* Never expose confidential bank details in errors. */ }
+      }
+    };
+    // Acknowledge Telegram immediately; keep work alive for Vercel's Fluid Compute.
+    if(process.env.VERCEL){waitUntil(safeCalculate());return;}
+    await safeCalculate();
 }

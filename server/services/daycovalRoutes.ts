@@ -1,3 +1,4 @@
+import {planDaycovalUnifications} from '../../src/lib/portabilityQuoteSelection.js';
 import {contractKey,daycovalContractGroups,MAX_SIMULATION_CONTRACTS} from '../../src/lib/multiContractSimulation.js';
 import { parseIlliteracy,portabilityReviewMetadata } from '../../src/lib/portabilitySimulationPolicy.js';
 import { nossaWorkbookTables } from './nossaFintechWorkbook.js';
@@ -13,10 +14,13 @@ import { PartnerPortalService } from './partnerPortalService.js';
 import { simulationDeadline } from './partnerSimulationTracking.js';
 import { AuditLogService } from './auditLogService.js';
 import { eventBus } from './pusherService.js';
-import { decodeDaycoval, encodeDaycoval } from './daycovalWorkbook.js';
+import { decodeDaycoval, encodeDaycoval, importDaycoval } from './daycovalWorkbook.js';
+import {DAYCOVAL_FORMULA_HASHES} from './daycovalModelVersions.js';
+import {compareDaycovalWorkbook} from './daycovalWorkbookCompare.js';
+import {validateDaycovalWeeklyWorkbook} from './daycovalWeeklyValidator.js';
 import {previewPortRefin} from './portRefinPreview.js';
 
-import { SPREADSHEET_MODELS, importPortRefin, calculatePortRefin, portRefinRatePolicies, type SpreadsheetBank } from './portRefinWorkbooks.js';
+import { SPREADSHEET_MODELS, importPortRefin, calculatePortRefin, portRefinRatePolicies, isPortRefinModelCompatible, type SpreadsheetBank } from './portRefinWorkbooks.js';
 export function registerDaycovalRoutes(app: Express, prisma: PrismaClient, getSession: (req: Request) => Promise<any>) {
   const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 3500000, files: 1, fields: 2 } }).single('workbook');
   const limiter = rateLimit({ windowMs: 60000, limit: 12, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Aguarde um momento antes de simular novamente.' } });
@@ -54,14 +58,12 @@ export function registerDaycovalRoutes(app: Express, prisma: PrismaClient, getSe
         if(contracts.some((c:any)=>!c?.originBank||!String(c?.contractNumber||'').trim())||new Set(keys).size!==keys.length)return res.status(400).json({error:'Informe contratos distintos, com banco e número.'});
         const book=await read(ctx.tenantId,bank);
         const today=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Bahia',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
-        const combinations=daycovalContractGroups(contracts),offset=req.body?.offset??0;
-        if(!Number.isInteger(offset)||offset<0||offset>=combinations.length)return res.status(400).json({error:'Página de unificações inválida.'});
-        const groups=combinations.slice(offset,offset+35).map(group=>{
-          const indices=group.map(contract=>contracts.indexOf(contract));
-          try{return {indices,...previewPortRefin(bank,book,{...req.body,contracts:group},today)};}
-          catch(error:any){return {indices,offers:[],error:error.message||'Cálculo indisponível para este grupo.'};}
-        });
-        return res.json({groups,total:combinations.length,nextOffset:offset+groups.length<combinations.length?offset+groups.length:null});
+        const offset=req.body?.offset??0;
+        if(offset!==0)return res.status(400).json({error:'A unificação é retornada em um único conjunto.'});
+        const selected=planDaycovalUnifications(contracts,indices=>
+          previewPortRefin(bank,book,{...req.body,contracts:indices.map(index=>contracts[index])},today));
+        const groups=selected.map(({indices,result})=>({indices,...result}));
+        return res.json({groups,total:groups.length,nextOffset:null});
       }catch{return res.status(422).json({error:'Não foi possível calcular as unificações.'});}
     });
     app.post(`${path}/calculate`,calculationLimiter,async(req,res)=>{
@@ -129,6 +131,31 @@ export function registerDaycovalRoutes(app: Express, prisma: PrismaClient, getSe
       } catch (error: any) { return res.status(400).json({ error: error.message || 'Não foi possível calcular a simulação Daycoval.' }); }
     });
   }
+  if (bank === 'DAYCOVAL') app.post('/api/daycoval/inspect', limiter, async(req,res)=>{
+    res.setHeader('Cache-Control','no-store');
+    try {
+      const ctx=await context(req,false,'simulations.view');
+      if(!ctx?.canImport)return res.status(403).json({error:'Apenas responsáveis por integrações podem conferir o arquivo.'});
+      upload(req,res,async error=>{
+        if(error)return res.status(400).json({error:'Envie um arquivo XLSX de até 3,5 MB.'});
+        try{
+          if(!req.file?.originalname.toLowerCase().endsWith('.xlsx'))return res.status(400).json({error:'Selecione um arquivo XLSX Daycoval.'});
+          // Parser accepts a new signature ONLY for inspection, never to activate it.
+          const proposed=await importDaycoval(req.file.buffer,req.file.originalname);
+          const installed=await read(ctx.tenantId,'DAYCOVAL');
+          const comparison=compareDaycovalWorkbook(proposed,installed,DAYCOVAL_FORMULA_HASHES);
+          let automaticValidation:{ok:boolean;message:string};
+          try{
+            validateDaycovalWeeklyWorkbook(proposed);
+            automaticValidation={ok:true,message:'Planilha aprovada na validação automática. Pode importar e ativar.'};
+          }catch(err:any){
+            automaticValidation={ok:false,message:String(err?.message||'Falha na validação automática').slice(0,400)};
+          }
+          return res.json({...comparison,automaticValidation});
+        }catch(err:any){return res.status(422).json({error:err.message||'Planilha inválida para análise.'});}
+      });
+    }catch{return res.status(500).json({error:'Não foi possível analisar a planilha.'});}
+  });
   app.post(`/api/${routeName}/import`, limiter, async (req, res) => {
     try {
     const ctx = await context(req, false, 'simulations.view');
@@ -151,6 +178,35 @@ export function registerDaycovalRoutes(app: Express, prisma: PrismaClient, getSe
       } catch (error: any) { return res.status(400).json({ error: error.message || 'Não foi possível importar a planilha.' }); }
     });
     } catch { return res.status(500).json({ error: 'Não foi possível acessar a configuração Daycoval da empresa.' }); }
+  });
+  // Metadata-only correction: NEVER replaces the XLSX, rates or formulas.
+  // The operator must explicitly confirm that ONLY the reference date is corrected.
+  if (bank === 'DAYCOVAL') app.patch('/api/daycoval/version-date', async (req, res) => {
+    try {
+      const ctx = await context(req, false, 'simulations.view');
+      if (!ctx?.canImport) return res.status(403).json({ error: 'Somente responsáveis por integrações podem corrigir a data da versão.' });
+      const versionDate = String(req.body?.versionDate || '');
+      if (req.body?.confirmMetadataOnly !== true) return res.status(400).json({ error: 'Confirme expressamente que apenas a data cadastrada será corrigida; nenhum novo XLSX, taxa ou tabela será aplicado.' });
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(versionDate) || !Number.isFinite(Date.parse(versionDate)) ||
+          new Date(versionDate).toISOString().slice(0,10) !== versionDate) return res.status(400).json({ error: 'Informe uma data válida.' });
+      const book = await read(ctx.tenantId, bank);
+      if (!book || book.enabled === false || !isPortRefinModelCompatible(bank,book.formulaHash,book)) {
+        return res.status(409).json({error:'Não existe uma planilha Daycoval ativa e homologada para corrigir apenas a data.'});
+      }
+      const previousDate = (book as any).versionDate || null;
+      const nextBook = {...book,versionDate};
+      await prisma.systemConfig.update({
+        where:{ tenantId_configKey:{tenantId:ctx.tenantId,configKey:KEY} },
+        data:{ configValue:encodeDaycoval(nextBook) },
+      });
+      await AuditLogService.record(prisma,{
+        tenantId:ctx.tenantId,userId:ctx.userId,userName:ctx.userName,
+        action:'DAYCOVAL_DATA_VERSAO_CORRIGIDA',entity:'SystemConfig',entityId:KEY,
+        newData:{previousDate,versionDate,hash:book.hash,formulaHash:book.formulaHash,metadataOnly:true},req,
+      });
+      return res.json({ configured:true,enabled:true,canImport:true,fileName:book.fileName,hash:book.hash,
+        uploadedAt:book.uploadedAt,terms:book.terms,versionDate,metadataOnly:true });
+    } catch { return res.status(500).json({ error:'Não foi possível corrigir a data da versão ativa.' }); }
   });
   app.patch(`/api/${routeName}/activation`, async (req, res) => {
     try {

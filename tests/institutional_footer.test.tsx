@@ -15,21 +15,23 @@ beforeEach(() => { localStorage.clear(); });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('Rodapé institucional autenticado', () => {
-  it('shows real revision, build date and current authenticated context', () => {
+  it('exibe copyright, versão sem build, data real e contexto da sessão', () => {
     render(footer());
-    expect(screen.getByText('© 2026 Sentinel Consig.')).toBeTruthy();
-    expect(screen.getByText('Build aaaaaaaa')).toBeTruthy();
-    expect(screen.getByTitle('Revisão ' + sha)).toBeTruthy();
+    expect(screen.getByText('© 2026')).toBeTruthy();
+    expect(screen.getByText('Sentinel Consig.')).toBeTruthy();
+    expect(screen.getByText('versão: 1.0.0')).toBeTruthy();
+    expect(screen.getByTitle('Versão 1.0.0 · Revisão ' + sha.slice(0, 8))).toBeTruthy();
     expect(screen.getByText('Empresa sintética A')).toBeTruthy();
     expect(screen.getByText('Operadora sintética')).toBeTruthy();
-    expect(screen.getByTitle(/Build:/).getAttribute('datetime')).toBe(metadata.builtAt);
+    expect(document.querySelector('.institutional-footer-build-date')?.textContent).toMatch(/^de \d{2}\/\d{2}\/\d{4} \d{2}:\d{2}:\d{2}$/);
   });
-  it('does not invent a version or date when metadata is absent or invalid', () => {
+  it('still shows product version even when technical build metadata is absent or invalid', () => {
     const { rerender } = render(footer('Empresa A', 'Pessoa A', { revision: null as any, builtAt: null as any }));
-    expect(screen.queryByText(/Build /)).toBeNull();
+    expect(screen.getByText('versão: 1.0.0')).toBeTruthy();
     expect(document.querySelector('.institutional-footer-build-date')).toBeNull();
     rerender(footer('Empresa A', 'Pessoa A', { revision: '0.0.0', builtAt: 'invalid' }));
-    expect(screen.queryByText(/Build /)).toBeNull();
+    expect(screen.getByTitle('Versão 1.0.0')).toBeTruthy();
+    expect(screen.getByText('versão: 1.0.0')).toBeTruthy();
     expect(document.querySelector('.institutional-footer-build-date')).toBeNull();
   });
   it('reflects company and user changes without loading them again', () => {
@@ -49,6 +51,7 @@ describe('Rodapé institucional autenticado', () => {
     expect(document.documentElement.classList.contains('dark')).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Ativar tema escuro' }));
     expect(localStorage.getItem('evolve_theme')).toBe('dark');
+    expect(document.documentElement.classList.contains('dark')).toBe(true);
   });
   it('updates local time without backend calls and cleans up its timer', () => {
     vi.useFakeTimers(); vi.setSystemTime(new Date('2026-10-24T12:00:00Z'));
@@ -71,6 +74,15 @@ describe('Rodapé institucional autenticado', () => {
     const css = readFileSync('src/components/layout/institutional-footer.css', 'utf8');
     expect(css).not.toMatch(/position:\s*(?:fixed|absolute)|z-index/);
     expect(css).toContain('max-width: 640px');
+    expect(css).toContain('border-left: 18px solid #1aa4b5');
+    expect(css).toContain('background: #f9fafb');
+    // Regressão: o rodapé precisa manter o visual claro e assumir a paleta escura
+    // quando o ThemeProvider aplicar .dark ao elemento html.
+    expect(css).toContain('.dark .sentinel-institutional-footer {');
+    expect(css).toContain('background: #11212d');
+    expect(css).toContain('border-top-color: #253745');
+    expect(css).toContain('.dark .institutional-footer-brand {');
+    expect(css).toContain('.dark .institutional-footer-theme:hover {');
   });
 });
 

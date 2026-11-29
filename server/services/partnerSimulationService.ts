@@ -37,7 +37,7 @@ export class PartnerSimulationService {
     let plan:any=null;
     const today = new Intl.DateTimeFormat('en-CA', {timeZone:'America/Bahia',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
     let preparedDaycoval: ReturnType<typeof prepareDaycovalWorkbook> | undefined;
-    if(isPortability)try {
+    if(isPortability && input.onlyAdditionalPortBanks!==true)try {
       const candidates: RoutingCandidate[] = [];
       const availability = (id:string, enabled:boolean, transport:'OFFICIAL_API'|'WORKBOOK'='OFFICIAL_API') =>
         ({id,enabled,configured:enabled,authorized:enabled,transport,dataReady:true,idempotencyReady:transport==='WORKBOOK'});
@@ -71,7 +71,7 @@ export class PartnerSimulationService {
     } catch {plan={priorityId:null,trace:[{code:'ROUTING_CONFIGURATION_UNAVAILABLE'}]};}
     const offers: any[] = [], assessments:any[] = [], notes: string[] = [];
     const collect = async (provider: string, run: () => Promise<void>) => {
-      try { if (['PORT','PORT_REFIN'].includes(input.operation)) { const check = simulationPortabilityCheck(provider, input); if (check.blocked) { assessments.push({provider,institution:provider,state:'PENDING',policyStatus:check.status,message:check.reason});return; } } await run(); } catch (error: any) { notes.push(`${provider}: ${error.message}`);if(isPortability)assessments.push({provider,policyStatus:'TECHNICAL_FAILURE',message:'Falha técnica na integração.'}); }
+      try { if (['PORT','PORT_REFIN'].includes(input.operation)) { const check = simulationPortabilityCheck(provider, input); if (check.blocked) { assessments.push({provider,institution:provider,state:'PENDING',policyStatus:check.status,message:check.reason});return; } } await run(); } catch (error: any) { notes.push(`${provider}: consulta não concluída`);if(isPortability)assessments.push({provider,policyStatus:'TECHNICAL_FAILURE',message:'Falha técnica na integração.'});else assessments.push({provider,institution:provider,state:'ERROR',outcome:'TECHNICAL_ERROR',message:'Não foi possível concluir a consulta desta instituição. Confirme a integração ou tente novamente.'}); }
       if (['PORT','PORT_REFIN'].includes(input.operation)) { for (let index=offers.length-1;index>=0;index--) { const offer=offers[index]; const check=simulationPortabilityCheck(offer.provider||offer.institution,input,offer); if(check.blocked){notes.push(check.reason);assessments.push({provider:offer.provider||offer.institution,institution:offer.institution,state:'PENDING',policyStatus:check.status,message:check.reason});offers.splice(index,1);}else {offer.policyReview=check.reason;offer.policyStatus=check.status;} } }
       if (onRows) await onRows(isPortability?publicPortabilityRows(offers):[...offers,...assessments]);
     };
@@ -80,7 +80,10 @@ export class PartnerSimulationService {
       job('HAPPY', async () => { offers.push(...await partnerHappySimulation(prisma, tenantId, input, action)); }),
       job('FACTA', async () => {
         const config = await FactaBankService.getTenantConfig(prisma, tenantId);
-        if (!config.isConfigured || !config.simulationEnabled) {if(isPortability)assessments.push({provider:'FACTA',policyStatus:'INTEGRATION_UNAVAILABLE',message:'Integração não habilitada para a empresa.'});return;}
+        if (!config.isConfigured || !config.simulationEnabled) {
+          assessments.push({provider:'FACTA',institution:'FACTA',state:'PENDING',policyStatus:'INTEGRATION_UNAVAILABLE',outcome:'UNSUPPORTED',message:'Integração FACTA não configurada ou desabilitada nesta empresa.'});
+          return;
+        }
         const result = await FactaSimulationService.inss(prisma, tenantId, { ...input, mode: input.mode === 'Payment' ? 'INSTALLMENT' : 'AMOUNT' } as FactaInssInput);
         offers.push(...result.offers.map(offer => ({ ...offer, provider: 'FACTA', institution: 'FACTA', state: offer.amount ? 'OFFER' : 'PENDING' })));
         if (result.message) notes.push(`FACTA: ${result.message}`);
@@ -112,7 +115,10 @@ export class PartnerSimulationService {
       job('BMG', async () => { if (input.bmgActorId) offers.push(...await BmgBankService.offers(prisma, tenantId, input.bmgActorId, input)); }),
       job('Nossa Fintech', async () => {
         const config = await NossaFintechService.getConfig(prisma, tenantId);
-        if (!config.enabled || !config.isConfigured) return;
+        if (!config.enabled || !config.isConfigured) {
+          assessments.push({provider:'Nossa Fintech',institution:'Nossa Fintech',state:'PENDING',policyStatus:'INTEGRATION_UNAVAILABLE',outcome:'UNSUPPORTED',message:'Nossa Fintech: integração desativada ou sem credenciais para a empresa atual.'});
+          return;
+        }
         if (!['NEW', 'PORT_REFIN'].includes(input.operation)) { notes.push('Nossa Fintech: modalidade disponível neste fluxo somente para Novo e Portabilidade + Refin.'); return; }
         const result = input.operation === 'NEW'
           ? await NossaFintechService.simulateInssNovoAcrossTables(prisma, tenantId, { numberOfInstallments: input.term, mode: input.mode === 'Payment' ? 'INSTALLMENT' : 'AMOUNT', value: input.value, legalRepresentative: !!input.legalRepresentative, birthDate: input.birthDate, benefitType: input.benefitType })
@@ -132,9 +138,19 @@ export class PartnerSimulationService {
       }),
       job('FINANTO', async () => {
         const config = await FinantoService.getConfig(prisma, tenantId);
-        if (!config.enabled || !config.isConfigured) return;
+        if (!config.enabled || !config.isConfigured) {
+          if(!isPortability)assessments.push({provider:'FINANTO',institution:'FINANTO',state:'PENDING',outcome:'UNSUPPORTED',message:'Integração FINANTO não habilitada ou não configurada nesta empresa.'});
+          return;
+        }
+        // Outras instituições rodam em paralelo: o contador global de ofertas
+        // não indica se a FINANTO calculou uma condição positiva.
+        const startOffers=offers.filter(offer=>offer.provider==='FINANTO').length;
         const ageError = finantoAgeError(input.birthDate, input.term,undefined,input.operation);
-        if (ageError) throw new Error(ageError);
+        if (ageError){
+          if(!isPortability)assessments.push({provider:'FINANTO',institution:'FINANTO',state:'PENDING',
+            outcome:'INELIGIBLE',message:ageError});
+          return;
+        }
         const call = async (endpoint: string, body: any) => {
           const result = await FinantoService.request(prisma, tenantId, 'POST', endpoint, body);
           const payload = result.data as any;
@@ -144,12 +160,16 @@ export class PartnerSimulationService {
         const operation = ({ NEW: 1, PORT: 2, REFIN: 3, PORT_REFIN: 4 } as any)[input.operation];
         const products = items(await call('/v3/loan-products/search/basic', { type: { code: { eq: 20 } }, operation: { code: { eq: operation } } })).filter(item => Number(item.type?.code ?? item.typeCode) === 20);
         const ids = new Set(products.map(item => String(item.id)));
-        if (!ids.size) { notes.push('FINANTO: nenhum produto disponível para a modalidade.'); return; }
+        if (!ids.size) { if(!isPortability)assessments.push({provider:'FINANTO',institution:'FINANTO',state:'PENDING',outcome:'UNSUPPORTED',message:'A FINANTO não possui produto ativo para a modalidade selecionada.'});return; }
         const rules: any[] = [];
         for (let offset = 0; offset < 2000; offset += 20) {
           const page = items(await call('/v3/loan-product-rules/search/basic', { offset, limit: 20, operation: { code: { eq: operation } } }));
           rules.push(...page.filter(rule => ids.has(String(rule.product?.id))));
           if (page.length < 20) break;
+        }
+        if (!rules.length) {
+          if(!isPortability)assessments.push({provider:'FINANTO',institution:'FINANTO',state:'PENDING',outcome:'UNSUPPORTED',message:'A FINANTO não retornou tabelas vinculadas ao produto INSS desta modalidade.'});
+          return;
         }
         const jobs = rules.flatMap(rule => {
           if (finantoBenefitError(rule.name || '', input.benefitType) || (['PORT', 'PORT_REFIN'].includes(input.operation) && finantoInstallmentError(rule.name || '', input.originalInstallment,input.operation))) return [];
@@ -157,6 +177,11 @@ export class PartnerSimulationService {
           const choices = input.operation === 'PORT_REFIN' ? finantoRefinancingChoices(rule, input.term, input.rate,input.operation) : rates.flatMap(rate => finantoRuleItem(rule, input.term, rate,input.operation) ? [{ rate }] : []);
           return choices.map(choice => ({ rule, choice }));
         });
+        if (!jobs.length) {
+          if(!isPortability)assessments.push({provider:'FINANTO',institution:'FINANTO',state:'PENDING',outcome:'INELIGIBLE',message:'Nenhuma tabela FINANTO atende simultaneamente à espécie do benefício, ao prazo e às taxas disponíveis.'});
+          return;
+        }
+        let calculationFailures=0;
         for (let index = 0; index < jobs.length; index += 4) {
           await Promise.all(jobs.slice(index, index + 4).map(async ({ rule, choice }) => {
             try {
@@ -179,16 +204,35 @@ export class PartnerSimulationService {
               if (finantoCashOutError(rule.name || '', data,input.operation)) return;
               const amount = finantoCashOut(data);
               if (amount && amount > 0) offers.push({ provider: 'FINANTO', institution: data.lender?.name || data.fund?.name || 'FINANTO', state: 'OFFER', code: String(rule.code || rule.id), name: finantoTableLabel(rule,input.operation), amount, contractAmount: input.operation==='PORT_REFIN'?data.refinancing?.loanValue:data.loanValue, installment: data.installmentValue || input.value, term: input.term, rate: choice.rate });
-            } catch (error: any) { notes.push(`FINANTO (${rule.name}): ${error.message}`); }
+            } catch (error: any) { calculationFailures++; notes.push(`FINANTO (${rule.name}): ${error.message}`); }
           }));
+        }
+        if(!isPortability&&offers.filter(offer=>offer.provider==='FINANTO').length===startOffers){
+          const technical=calculationFailures>0;
+          assessments.push({provider:'FINANTO',institution:'FINANTO',state:technical?'ERROR':'PENDING',outcome:technical?'TECHNICAL_ERROR':'MISSING_DATA',
+            message:technical
+              ? `FINANTO: ${calculationFailures} de ${jobs.length} cálculos apresentaram erro na API. Confira os motivos por tabela e a conexão bancária.`
+              : 'A FINANTO concluiu as consultas sem retornar um valor líquido positivo para as tabelas e o prazo selecionados.'});
         }
       }),
     ];
-    await executeRoutingJobs(jobs,plan?.priorityId||null);
+    // No extrato, o comparador histórico já consultou Finanto, Facta, Nossa
+    // Fintech e as três planilhas. Acrescentar somente HAPPY e BMG aqui evita
+    // duplicar chamadas e propostas de simulação no mesmo CPF.
+    const selectedJobs=isPortability && input.onlyAdditionalPortBanks===true
+      ? jobs.filter(item=>item.id.startsWith('happy-')||item.id.startsWith('bmg-'))
+      : jobs;
+    await executeRoutingJobs(selectedJobs,plan?.priorityId||null);
     if(isPortability){
       try{await AuditLogService.record(prisma,{tenantId,action:'simulation.portability_routing',entity:'SimulationRequest',newData:{priorityId:plan?.priorityId,trace:plan?.trace,decisions:[...assessments.map(row=>({bank:portabilityBankId(row.provider||row.institution),status:row.policyStatus,reason:row.message})),...offers.map(row=>({bank:portabilityBankId(row.provider||row.institution),status:row.policyStatus,reason:row.policyReview}))].slice(0,100),offerBanks:[...new Set(offers.map(row=>row.provider||row.institution))]}});}catch{/* Preserve existing simulations if diagnostic storage is unavailable. */}
       const failed=assessments.some(row=>row.policyStatus==='TECHNICAL_FAILURE');
-      return {rows:publicPortabilityRows(offers),operationalStatus:offers.length?(failed?'PARTIAL':'OFFERS'):(failed?'TECHNICAL_FAILURE':'NO_OFFERS'),message:failed?'Uma ou mais instituições não concluíram a consulta. Consulte as ofertas disponíveis ou solicite orientação à mesa.':offers.length?'':'Nenhuma oferta disponível para os dados informados. Consulte a mesa para orientação.'};
+      const situationNotes = assessments
+        .filter(row=>row.state==='PENDING'||row.policyStatus==='TECHNICAL_FAILURE')
+        .slice(0,10)
+        .map(row=>String(row.provider||row.institution||'Banco')+': '+String(row.message||row.policyStatus||'sem cotação').slice(0,170));
+      const statusMessage=failed?'Uma ou mais instituições não concluíram a consulta.':offers.length?'':'Nenhuma oferta disponível para os dados informados.';
+      return {rows:publicPortabilityRows(offers),operationalStatus:offers.length?(failed?'PARTIAL':'OFFERS'):(failed?'TECHNICAL_FAILURE':'NO_OFFERS'),
+        message:[statusMessage,...situationNotes].filter(Boolean).join(' · ').slice(0,1050)};
     }
     return { rows: [...offers,...assessments], message: notes.join(' · ') || (!offers.length ? 'Nenhuma oferta retornada para os dados informados.' : '') };
   }

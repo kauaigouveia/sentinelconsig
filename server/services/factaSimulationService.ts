@@ -13,6 +13,7 @@ export type FactaInssInput = {
   mode: 'AMOUNT' | 'INSTALLMENT'; value: number; rate?: number;
   debt?: number; originalTerm?: number; remainingTerm?: number; originalInstallment?: number;
   income?: number; contract?: string; originalBank?: string; state?: string; benefitStartDate?: string;
+  illiterate?: 'YES'|'NO';
 };
 export type FactaOffer = { policyStatus?:string;policyReview?:string; code: string; name: string; amount?: number; contractAmount?: number; installment?: number; term?: number; rate?: number; portabilityCode?: string };
 export const factaNumber = (value: unknown): number | undefined => {
@@ -28,6 +29,13 @@ const date = (value: unknown) => {
 const marginNumber = (value: unknown) => value === 0 || value === '0' || value === '0.00' || value === '0,00' ? 0 : factaNumber(value);
 const digits = (value: unknown) => String(value || '').replace(/\D/g, '');
 const list = (value: unknown): any[] => Array.isArray(value) ? value : [];
+ // FACTA FGTS manual v11.0, pp. 5–8: these commercial table codes use 1.80% a.m.
+const factaFgtsManualCodes = new Set(['50407','48291','53201','53210','53228','53236','53244','53252','53260','53279','53287']);
+const factaFgtsCpf = (value:string) => {
+  const cpf=digits(value);
+  if(cpf.length!==11)throw Error('CPF inválido para simulação FGTS FACTA.');
+  return cpf.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, '$1.$2.$3-$4');
+};
 const allowed = new Set(['/proposta/operacoes-disponiveis', '/proposta/contratos-refinanciamento', '/fgts/saldo', '/fgts/calculo', '/comercial/tabelas-coeficientes', '/solicita-autorizacao-consulta', '/consignado-trabalhador/autoriza-consulta', '/consignado-trabalhador/analise-politica-credito']);
 
 const missingFactaConsent=(message:string)=>missingCltAuthorization(message)||/(?:^|[\s{\/])solicita-autorizacao-consulta\b/i.test(message);
@@ -119,16 +127,29 @@ export class FactaSimulationService {
       if (/LOAS|BPC/.test(name + ' ' + (table.grupos || '')) && ![87, 88].includes(input.benefitType)) return false;
       return true;
     };
+    // FACTA can return "INSS NOVO ILETRADO" even when the borrower is
+    // explicitly literate. Commercial eligibility must not be inferred from
+    // a technically successful bank response.
+    const literacyEligible = (table:any) => {
+      const title=String(table.tabela||'').normalize('NFD')
+        .replace(/[\u0300-\u036f]/g,'').toUpperCase();
+      const illiterate=/\b(?:ILETRAD[OA]S?|ANALFABET[OA]S?|NAO\s+ALFABETIZAD[OA]S?)\b/.test(title);
+      const literate=/\b(?:ALFABETIZAD[OA]S?|LETRAD[OA]S?)\b/.test(title)&&
+        !/\bNAO\s+(?:ALFABETIZAD[OA]S?|LETRAD[OA]S?)\b/.test(title);
+      if(illiterate&&input.illiterate!=='YES')return false;
+      if(literate&&input.illiterate==='YES')return false;
+      return true;
+    };
     // The selected refinancing rate is not the rate of the debt being ported.
     const rateEligible = (table: any) => input.operation === 'PORT' || !input.rate || Math.abs((factaNumber(table.taxa) || 0) - input.rate) < 0.0001;
     const targetTerm = input.operation === 'PORT' ? input.remainingTerm : input.term;
     const termEligible = (table: any) => !targetTerm || factaNumber(table.prazo) === targetTerm;
-    const eligible = (table: any) => benefitEligible(table) && rateEligible(table) && termEligible(table);
+    const eligible = (table: any) => benefitEligible(table) && literacyEligible(table) && rateEligible(table) && termEligible(table);
     // Production responses can assign several comma-separated groups to one table.
     const groupsOf = (table: any): string[] => [...new Set(String(table.grupos || '').split(',').map(group => group.trim().replace(/\s+/g, ' ').toUpperCase()).filter(Boolean))];
     let offers: FactaOffer[];
     if (input.operation === 'PORT_REFIN') {
-      const ports = list(result.tabelas_portabilidade).filter(benefitEligible);
+      const ports = list(result.tabelas_portabilidade).filter(table=>benefitEligible(table)&&literacyEligible(table));
       offers = list(result.tabelas_refin_portabilidade).filter(eligible).flatMap(table => {
         const groups = new Set(groupsOf(table));
         return ports.filter(port => groupsOf(port).some(group => groups.has(group))).map(port => ({ ...this.offer(table), portabilityCode: String(port.codigoTabela), name: `${table.tabela} · portabilidade ${port.tabela}` }));
@@ -144,7 +165,7 @@ export class FactaSimulationService {
       return {offers:checks.filter(row=>!row.check?.blocked).map(row=>row.check?{...row.offer,policyStatus:row.check.status,policyReview:row.check.reason}:row.offer),message:checks.filter(row=>row.check?.blocked).map(row=>row.check!.reason).join(' ')||undefined};
     }
     const returned = list(input.operation === 'PORT_REFIN' ? result.tabelas_refin_portabilidade : input.operation === 'PORT' ? result.tabelas_portabilidade : result.tabelas);
-    const compatible = returned.filter(benefitEligible);
+    const compatible = returned.filter(table=>benefitEligible(table)&&literacyEligible(table));
     const rateMatches = compatible.filter(rateEligible);
     const termMatches = rateMatches.filter(termEligible);
     const formatValues = (values: number[], suffix: string) => [...new Set(values)].sort((a, b) => a - b).map(value => `${value.toLocaleString('pt-BR')}${suffix}`).join(', ');
@@ -152,7 +173,7 @@ export class FactaSimulationService {
       const bankMessage = [result.mensagem, result.msg, result.message].find(value => typeof value === 'string' && value.trim());
       return { offers, message: `A FACTA não retornou tabelas para esta operação e os dados informados. Resposta HTTP de sucesso não comprova conclusão ou oferta.${bankMessage ? ` Retorno do banco: ${safeFactaMessage(bankMessage.trim()) || 'Mensagem indisponível.'}` : ''}` };
     }
-    if (!compatible.length) return { offers, message: 'As tabelas retornadas pela FACTA têm restrições incompatíveis com a espécie do benefício selecionada.' };
+    if (!compatible.length) return { offers, message: 'As tabelas retornadas pela FACTA não são compatíveis com a espécie do benefício ou a alfabetização informada. Nenhuma oferta foi confirmada.' };
     if (!rateMatches.length) {
       const rates = compatible.filter(termEligible).map(table => factaNumber(table.taxa)).filter((value): value is number => value != null);
       return { offers, message: `A FACTA retornou tabelas, mas nenhuma na taxa de ${input.rate?.toLocaleString('pt-BR')}% selecionada.${rates.length ? ` Taxas retornadas para ${targetTerm} meses: ${formatValues(rates, '%')}.` : ''}` };
@@ -162,7 +183,7 @@ export class FactaSimulationService {
       return { offers, message: `A FACTA retornou tabelas, mas nenhuma com prazo de ${targetTerm} meses.${terms.length ? ` Prazos retornados: ${formatValues(terms, ' meses')}.` : ''}` };
     }
     const returnedPorts = list(result.tabelas_portabilidade);
-    const compatiblePorts = returnedPorts.filter(benefitEligible);
+    const compatiblePorts = returnedPorts.filter(table=>benefitEligible(table)&&literacyEligible(table));
     const describeGroups = (tables: any[]) => [...new Set(tables.flatMap(table => groupsOf(table).length ? groupsOf(table) : ['(não informado)']))].join(', ') || '(nenhum)';
     const reason = !returnedPorts.length
       ? 'A FACTA retornou refinanciamento, mas a lista de portabilidade veio vazia.'
@@ -185,25 +206,46 @@ export class FactaSimulationService {
     const rows: ProductSimulationRow[] = [];
     const row = (item: Omit<ProductSimulationRow, 'provider' | 'institution'>): ProductSimulationRow => ({ provider: 'FACTA', institution: 'FACTA', ...item });
     if (product === 'FGTS') {
-      const balance = await this.request(prisma, tenantId, '/fgts/saldo', { cpf: input.cpf });
+      const cpf = factaFgtsCpf(input.cpf);
+      const balance = await this.request(prisma, tenantId, '/fgts/saldo', { cpf: digits(cpf) });
       const periods = Array.from({ length: 12 }, (_, i) => i + 1).filter(i => balance.retorno?.[`dataRepasse_${i}`]);
-      if (!periods.some(i => factaNumber(balance.retorno?.[`valor_${i}`]))) return [row({ state: 'PENDING', message: balance.msg || 'Nenhum período de saldo disponível. Verifique a autorização no aplicativo FGTS.' })];
+      if (!periods.some(i => factaNumber(balance.retorno?.[`valor_${i}`]))) return [row({ state: 'PENDING', message: typeof balance.msg==='string' && balance.msg && !/saldo retornado com sucesso/i.test(balance.msg) ? safeFactaMessage(balance.msg) : 'A FACTA não retornou períodos com saldo positivo. Verifique a autorização no aplicativo FGTS.' })];
+      if(!Number.isInteger(input.term)||input.term<1||input.term>12) return [row({state:'ERROR',message:'Informe uma quantidade válida de saques para a FACTA.'})];
+      const parcels = periods.map(i => ({
+        [`dataRepasse_${i}`]: balance.retorno[`dataRepasse_${i}`],
+        [`valor_${i}`]: (i <= input.term ? factaNumber(balance.retorno[`valor_${i}`]) || 0 : 0).toFixed(2),
+      }));
       const tables = await this.request(prisma, tenantId, '/comercial/tabelas-coeficientes', { averbador: 20095, tipo_operacao: 13 });
+      const candidates:{code?:string;name:string;rate?:number}[]=[];
       const seen = new Set<string>();
       for (const table of list(tables.dados)) {
         const code = String(table.CD_TABELA_FF || '').trim();
         if (!code || seen.has(code)) continue;
+        // The catalog may also contain other commercial codes. Only submit tables
+        // documented for this FGTS endpoint; the bank still decides eligibility.
+        if(!factaFgtsManualCodes.has(code))continue;
         seen.add(code);
+        candidates.push({code,name:String(table.TABELA||code),rate:1.8});
+      }
+      // The FGTS manual explicitly allows omitting both rate and table to calculate
+      // the bank's default. Do not assume which table is default (the revision
+      // history and the current chapter disagree); trust the returned table.
+      if(!candidates.length)candidates.push({name:'Tabela padrão FACTA'});
+      for (const candidate of candidates) {
         try {
-          const result = await this.request(prisma, tenantId, '/fgts/calculo', {}, { cpf: input.cpf, tabela: code, ...(factaNumber(table.TX_MENSAL) ? { taxa: factaNumber(table.TX_MENSAL) } : {}), parcelas: periods.map(i => ({ [`dataRepasse_${i}`]: balance.retorno[`dataRepasse_${i}`], [`valor_${i}`]: i <= input.term ? factaNumber(balance.retorno[`valor_${i}`]) || 0 : 0 })) });
+          const result = await this.request(prisma, tenantId, '/fgts/calculo', {}, { cpf, ...(candidate.code ? {tabela:candidate.code,taxa:candidate.rate!.toFixed(2)} : {}), parcelas: parcels });
           const returnedCode = String(result.tabela || '').trim().match(/^(\d+)\s*-/)?.[1];
-          if (returnedCode && returnedCode !== code) throw new Error('FACTA retornou outra tabela para o cálculo solicitado. A condição não foi utilizada.');
+          if (candidate.code && returnedCode && returnedCode !== candidate.code) throw new Error('FACTA retornou outra tabela para o cálculo solicitado. A condição não foi utilizada.');
           const amount = factaNumber(result.valor_liquido);
           const approved = String(result.permitido || '').trim().toUpperCase() === 'SIM';
-          rows.push(row({ table: result.tabela || table.TABELA, state: approved && amount ? 'OFFER' : 'PENDING', amount: approved ? amount : undefined, term: factaNumber(result.parcelas_selecionadas), rate: factaNumber(result.taxa), simulationId: result.simulacao_fgts, message: approved && amount ? undefined : result.msg || result.mensagem || 'Antecipação não permitida nesta tabela.' }));
-        } catch (error: any) { rows.push(row({ table: table.TABELA, state: 'ERROR', data:error.writeUncertain?{writeUncertain:true}:undefined, message: error.message })); }
+          const bankMessage=typeof result.msg==='string'?result.msg:typeof result.mensagem==='string'?result.mensagem:undefined;
+          rows.push(row({ table: result.tabela || candidate.name, state: approved && amount ? 'OFFER' : 'PENDING', amount: approved ? amount : undefined, term: factaNumber(result.parcelas_selecionadas), rate: factaNumber(result.taxa), simulationId: result.simulacao_fgts, message: approved && amount ? undefined : (bankMessage && safeFactaMessage(bankMessage)) || 'Antecipação não permitida nesta tabela.' }));
+        } catch (error: any) {
+          const diagnostic=this.failure(error);
+          rows.push(row({ table: candidate.name, state: 'ERROR', data:diagnostic.data, message:diagnostic.message }));
+        }
       }
-      return rows.length ? rows : [row({ state: 'PENDING', message: 'Nenhuma tabela FGTS retornada.' })];
+      return rows;
     }
     if(action==='AUTHORIZE'&&!confirmedMissing)return this.product(prisma,tenantId,product,'REFRESH',{...input,automaticAuthorization:true,observeOnly:false});
     if (action === 'AUTHORIZE') {
