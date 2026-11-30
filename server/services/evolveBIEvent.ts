@@ -3,7 +3,7 @@ import { waitUntil } from '@vercel/functions';
 import { logger } from '../logger.js';
 
 const EVOLVE_TENANT = 'cmwwf76ef0000jm074ydgay0f';
-const ENDPOINT = 'https://evolvepromotora.com.br/api/sentinel-event';
+const ENDPOINT = 'https://www.evolvepromotora.com.br/api/sentinel-event';
 export function isEvolveProposalEvent(tenantId:string, entity:string, type:string) {
   return tenantId === EVOLVE_TENANT && entity.toLowerCase() === 'proposal' && /^PROPOSAL_(CREATED|UPDATED|DELETED|STATUS_CHANGED|RESTORED)$/.test(type);
 }
