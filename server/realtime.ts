@@ -1,6 +1,7 @@
 import { Response } from 'express';
 import crypto from 'crypto';
 import { eventBus } from './services/pusherService.js';
+import { notifyEvolveProposalEvent } from './services/evolveBIEvent.js';
 
 export interface SSEEventPayload {
   id: string;
@@ -137,6 +138,7 @@ class SSERegistry {
       data?: any;
     }
   ): Promise<void> {
+    notifyEvolveProposalEvent(tenantId,eventData.entity,eventData.type);
     const isPusher = (process.env.VITE_REALTIME_PROVIDER || process.env.REALTIME_PROVIDER || 'pusher') === 'pusher';
     if (isPusher) {
       // Quando Pusher está ativo, entrega EXCLUSIVAMENTE via Pusher. SSE permanece desativado (sem fallback automático).
