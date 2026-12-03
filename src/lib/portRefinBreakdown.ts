@@ -37,7 +37,7 @@ export function buildPortRefinBreakdown(
   changes:readonly PortedInstallmentChange[]|undefined,
   refinanceInstallment:unknown,
 ):PortRefinPaymentBreakdown|undefined {
-  if(!changes?.length||changes.length>3)return undefined;
+  if(!changes?.length||changes.length>13)return undefined;
   const contracts=changes.map((change,index):PortedInstallmentChange=>({
     label:String(change.label||'Contrato '+(index+1)).slice(0,80),
     bankCode:String(change.bankCode||'').replace(/[^a-zA-Z0-9]/g,'').slice(0,12),

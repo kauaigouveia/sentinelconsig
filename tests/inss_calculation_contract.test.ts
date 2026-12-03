@@ -64,12 +64,12 @@ it('uses only Paraná rates from the workbook and requires the total number of b
  expect(()=>previewPortRefin('PARANA',b,{...raw,benefitContractCount:1,refinanceRate:1.7},'2026-10-30')).toThrow(/nenhuma taxa/);
 });
 
-it('enumerates unique groups of two and three without merging the original contracts',()=>{
+it('groups five contracts without merging the original contracts',()=>{
  const contracts=Array.from({length:5},(_,index)=>({originLenderCode:'001',originContractNumber:`SYNTHETIC-${index}`,originalTerm:'84',openedInstallmentNumber:'57',lastDueBalance:'3.481,19',installmentFaceValue:'43,00'}));
  validateSimulationContracts(contracts);
- const groups=daycovalContractGroups(contracts);expect(groups).toHaveLength(20);
- expect(new Set(groups.map(group=>group.map(c=>c.originContractNumber).join('|'))).size).toBe(20);
- expect(groups.every(group=>group.length===2||group.length===3)).toBe(true);
+ const groups=daycovalContractGroups(contracts);expect(groups).toHaveLength(1);
+ expect(new Set(groups.map(group=>group.map(c=>c.originContractNumber).join('|'))).size).toBe(1);
+ expect(groups.every(group=>group.length===5)).toBe(true);
  expect(()=>validateSimulationContracts([contracts[0],contracts[0]])).toThrow(/repetido/);
  expect(()=>validateSimulationContracts([contracts[0],{...contracts[0],originLenderCode:'1'}])).toThrow(/repetido/);
  expect(()=>validateSimulationContracts([{...contracts[0],lastDueBalance:'inválido'}])).toThrow(/Revise/);
@@ -83,16 +83,16 @@ it('uses the real interpreter for a three-contract Daycoval calculation, preserv
  const result=previewPortRefin('DAYCOVAL',b,{...request(),contracts},'2026-10-30');
  expect(result.offers[0]).toMatchObject({amount:300,installment:129,term:84});
  expect(result.paidInstallments).toEqual([27,27,27]);
- expect(()=>previewPortRefin('DAYCOVAL',b,{...request(),contracts:[...contracts,{...contracts[0]}]},'2026-10-30')).toThrow(/1 a 3/);
+ expect(()=>previewPortRefin('DAYCOVAL',b,{...request(),contracts:Array.from({length:14},()=>({...contracts[0]}))},'2026-10-30')).toThrow(/1 a 13/);
  expect(()=>previewPortRefin('DAYCOVAL',b,{...request(),contracts:[contracts[0],{...contracts[1],originBank:'626'}]},'2026-10-30')).toThrow(/origem/);
 });
 
-it('accepts thirteen individual contracts and generates 364 distinct Daycoval combinations of at most three',()=>{
+it('accepts thirteen individual contracts in one Daycoval group',()=>{
  const contracts=Array.from({length:13},(_,index)=>({originLenderCode:'001',originContractNumber:`SYNTHETIC-${index}`,originalTerm:'84',openedInstallmentNumber:'57',lastDueBalance:'3.481,19',installmentFaceValue:'43,00'}));
  expect(()=>validateSimulationContracts(contracts)).not.toThrow();
- const groups=daycovalContractGroups(contracts);expect(groups).toHaveLength(364);
- expect(groups.every(group=>group.length===2||group.length===3)).toBe(true);
- expect(new Set(groups.map(group=>group.map(c=>c.originContractNumber).join('|'))).size).toBe(364);
+ const groups=daycovalContractGroups(contracts);expect(groups).toHaveLength(1);
+ expect(groups.every(group=>group.length===13)).toBe(true);
+ expect(new Set(groups.map(group=>group.map(c=>c.originContractNumber).join('|'))).size).toBe(1);
 });
 import {EMPTY_ORIGIN_CONTRACT,hasOriginContractDraft,simulationContracts} from '../src/lib/multiContractSimulation';
 it('compares queued contracts with an empty draft and still rejects partial drafts',()=>{
@@ -104,3 +104,13 @@ it('compares queued contracts with an empty draft and still rejects partial draf
  expect(simulationContracts([saved],{...saved,installmentFaceValue:'48,00'})).toEqual([{...saved,installmentFaceValue:'48,00'}]);
 });
 it('preserves every Daycoval row-21 adjustment separately from the refinancing installment',()=>{const b=book();const cells=b.sheets['SIMULADOR COM SALDO'].cells as Record<string,any>;cells.E21={formula:'E19-0.5'};cells.F21={formula:'F19-2.7'};cells.E25={formula:'SUM(E21:F21)'};cells.K29={formula:'SUM(E17:F17)+300'};cells.L29={formula:'SUM(E17:F17)'};const raw={...request(),contracts:[{...request().contracts[0],installment:50},{...request().contracts[0],installment:32}]};const offer=previewPortRefin('DAYCOVAL',b,raw,'2026-10-30').offers[0];expect(offer.installmentChanges).toEqual([{originalInstallment:50,newInstallment:49.5},{originalInstallment:32,newInstallment:29.3}]);expect(offer.installment).toBeCloseTo(78.8,2);});
+
+it('calculates all thirteen Daycoval contracts without truncating totals',()=>{
+ const b=book();const cells=b.sheets['SIMULADOR COM SALDO'].cells as Record<string,any>;
+ cells.K29={formula:'SUM(E17:Q17)+300'};cells.L29={formula:'SUM(E17:Q17)'};cells.E25={formula:'SUM(E19:Q19)'};
+ for(let i=0;i<13;i++){const col=String.fromCharCode(69+i);cells[col+'20']=0.0185;cells[col+'21']={formula:col+'19'};}
+ const contracts=Array.from({length:13},()=>({...request().contracts[0]}));
+ const result=previewPortRefin('DAYCOVAL',b,{...request(),contracts},'2026-10-30');
+ expect(result.offers[0]).toMatchObject({amount:300,installment:559,term:84});
+ expect(result.paidInstallments).toHaveLength(13);
+});

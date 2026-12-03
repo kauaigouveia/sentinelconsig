@@ -11,7 +11,7 @@ export function telegramDaycovalPrints(review:TelegramPdfReview,quotes:readonly 
    return {bank:origin.bank.replace(/[^0-9]/g,'').slice(0,4),suffix:origin.numberSuffix.replace(/[^a-zA-Z0-9]/g,'').slice(-4),
     balance:n(origin.balance),remaining:n(origin.remaining),original:n(c.original),adjusted:n(c.adjusted),returnRate:n(c.returnRate)};
   });
-  if(!contracts.length||contracts.length>3)throw Error('Composição inválida.');
+  if(!contracts.length||contracts.length>13)throw Error('Composição inválida.');
   return {contracts,original:sum(contracts.map(c=>c.original)),adjusted:sum(contracts.map(c=>c.adjusted)),balance:sum(contracts.map(c=>c.balance)),refin:n(q.installment),rate:n(q.rate),term:n(q.term),table:q.table.slice(0,120),amount:n(q.contractAmount),cash:n(q.amount),version:q.version||''};
  });
 }

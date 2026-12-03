@@ -13,13 +13,11 @@ export function validateSimulationContracts(contracts:PortabilityContractDraft[]
   const key=contractKey(c);if(keys.has(key))throw Error('Contrato repetido para o mesmo banco.');keys.add(key);
  }
 }
-/** Daycoval groups contain 2 or 3 contracts, without overlapping.
- * The single leftover contract retains its individual quotation.
- */
+/** Daycoval may combine up to thirteen distinct contracts without overlap. */
 export function daycovalContractGroups<T>(contracts:readonly T[]):T[][]{
  const groups:T[][]=[];
- for(let i=0;i+1<contracts.length;i+=3){
-  const group=contracts.slice(i,i+3);if(group.length>=2)groups.push(group);
+ for(let i=0;i+1<contracts.length;i+=MAX_SIMULATION_CONTRACTS){
+  const group=contracts.slice(i,i+MAX_SIMULATION_CONTRACTS);if(group.length>=2)groups.push(group);
  }
  return groups;
 }

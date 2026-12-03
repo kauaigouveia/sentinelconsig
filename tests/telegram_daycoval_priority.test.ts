@@ -31,14 +31,14 @@ describe('Daycoval: somente parcelas abaixo de R$ 50 e fallback comprovado',()=>
     [result(0,true,true),result(1,true),result(3,true)]))
     .toEqual([1,2,3]);
  });
- it('mantém no máximo três contratos por unificação e não repete contratos',()=>{
-  const all=Array.from({length:7},(_,i)=>({installment:i+1}));
+ it('unifica até treze contratos e não repete contratos',()=>{
+  const all=Array.from({length:13},(_,i)=>({installment:i+1}));
   const eligible=eligibleDaycovalContractIndices(all,all.map((_,i)=>i),[],[]);
   const groups=planDaycovalUnifications(eligible,indices=>({
    offers:[{name:'800581 - RFN - INSS 1',amount:100,installment:30,
     installmentChanges:indices.map(()=>({newInstallment:10}))}],
   }));
-  expect(groups.map(g=>g.indices.length)).toEqual([3,3]);
-  expect(new Set(groups.flatMap(g=>g.indices)).size).toBe(6);
+  expect(groups.map(g=>g.indices.length)).toEqual([13]);
+  expect(new Set(groups.flatMap(g=>g.indices)).size).toBe(13);
  });
 });

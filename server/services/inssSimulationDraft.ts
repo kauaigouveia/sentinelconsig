@@ -17,7 +17,7 @@ export function inssSimulationDraft(body: any) {
   // Save the documentary calculation breakdown, never a bank-approved offer.
   // Recompute totals server-side rather than trusting client-sent aggregates.
   const rawPortabilityBreakdown=condition.provider==='DAYCOVAL'&&spreadsheet ? condition.portabilityBreakdown : undefined;
-  const rawContracts=Array.isArray(rawPortabilityBreakdown?.contracts)&&rawPortabilityBreakdown.contracts.length<=3
+  const rawContracts=Array.isArray(rawPortabilityBreakdown?.contracts)&&rawPortabilityBreakdown.contracts.length<=13
     ? rawPortabilityBreakdown.contracts : [];
   const breakDown=rawContracts.length ? buildPortRefinBreakdown(
     rawContracts.map((item:any,index:number)=>({
@@ -35,7 +35,7 @@ export function inssSimulationDraft(body: any) {
     customerData: { birthDate: client.birthDate, benefitNumber: client.benefitNumber, benefitType: client.benefitType, name: text(client.name), hasInsurance: condition.provider === 'Paraná Banco' ? condition.hasInsurance === true : client.hasInsurance === true, legalRepresentative: client.legalRepresentative === true,
       ...(client.refinancing ? { refinancing: fields(client.refinancing, ['term', 'rate', 'additionalInstallment']) } : {}),
       ...(client.originContract ? { originContract: fields(client.originContract, ['key', 'lenderCode', 'contractNumber', 'term', 'installmentsRemaining', 'installmentValue', 'dueBalanceValue']) } : {}),
-      ...(Array.isArray(client.originContracts) && spreadsheet ? { originContracts: client.originContracts.slice(0,3).map((contract:any) =>
+      ...(Array.isArray(client.originContracts) && spreadsheet ? { originContracts: client.originContracts.slice(0,condition.provider==='DAYCOVAL'?13:3).map((contract:any) =>
         fields(contract, ['lenderCode', 'contractNumber', 'term', 'installmentsRemaining', 'installmentValue', 'dueBalanceValue'])) } : {}),
       ...(spreadsheet || condition.reviewRequired === true ? { quoteReview: { required: true, status: 'PENDING', message: 'Cotação estimada por planilha, aguardando conferência comercial e documental. Não constitui aprovação bancária.' } } : {}),
       ...(client.address ? { phone: text(client.phone), email: text(client.email), income: text(client.income), benefitState: text(client.benefitState, 2), benefitStartDate: text(client.benefitStartDate), address: fields(client.address, ['street', 'number', 'complement', 'district', 'city', 'state', 'zipCode']), document: fields(client.document, ['type', 'number', 'issuingDate', 'issuingEntity', 'issuingState']), creditBankAccount: fields(client.creditBankAccount, ['bank', 'branch', 'number', 'digit']) } : {}),

@@ -31,13 +31,13 @@ it('cannot use a workbook from another tenant even when its ID is supplied by th
 });
 
 
-it('unifica no máximo três, evita sobreposição e não grava propostas',async()=>{
+it('unifica seis contratos, evita sobreposição e não grava propostas',async()=>{
  const {app,findUnique,write}=setup({user:{id:'synthetic-user',role:'MASTER'},effectiveTenantId:'synthetic-a'});
  const contracts=Array.from({length:6},(_,i)=>({...body.contracts[0],contractNumber:'SYN-'+i}));
  const result=await request(app).post('/api/daycoval/calculate-groups').send({...body,contracts});
  expect(result.status).toBe(200);
- expect(result.body.groups).toHaveLength(2);
- expect(result.body.groups.map((g:any)=>g.indices.length)).toEqual([3,3]);
+ expect(result.body.groups).toHaveLength(1);
+ expect(result.body.groups.map((g:any)=>g.indices.length)).toEqual([6]);
  const indices=result.body.groups.flatMap((g:any)=>g.indices);
  expect(new Set(indices).size).toBe(indices.length);
  expect(result.body.nextOffset).toBeNull();
@@ -82,9 +82,9 @@ it('não gera centenas de combinações com 13 contratos',async()=>{
  const contracts=Array.from({length:13},(_,i)=>({...body.contracts[0],contractNumber:'SYN-'+i}));
  const result=await request(app).post('/api/daycoval/calculate-groups').send({...body,contracts});
  expect(result.status).toBe(200);
- expect(result.body.groups).toHaveLength(4);
- expect(result.body.groups.every((g:any)=>g.indices.length<=3)).toBe(true);
- expect(new Set(result.body.groups.flatMap((g:any)=>g.indices)).size).toBe(12);
+ expect(result.body.groups).toHaveLength(1);
+ expect(result.body.groups.every((g:any)=>g.indices.length===13)).toBe(true);
+ expect(new Set(result.body.groups.flatMap((g:any)=>g.indices)).size).toBe(13);
  expect(result.body.nextOffset).toBeNull();
  expect(write).not.toHaveBeenCalled();
  expect((await request(app).post('/api/daycoval/calculate-groups').send({...body,contracts:[...contracts,{...contracts[0],contractNumber:'FOURTEENTH'}]})).status).toBe(400);

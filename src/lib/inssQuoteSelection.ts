@@ -1,7 +1,7 @@
 /**
  * Mantém seleções independentes de portabilidade por contrato de origem.
  *
- * Uma unificação é uma única cotação que ocupa de 2 a 3 contratos. Selecionar
+ * Uma unificação é uma única cotação que ocupa de 2 a 13 contratos. Selecionar
  * outra oferta só substitui as cotações que compartilham algum contrato; nunca
  * remove propostas de contratos que não participam daquele grupo.
  */

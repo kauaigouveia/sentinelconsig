@@ -46,7 +46,7 @@ export function selectPortabilityQuoteRows<T>(
   return [...eligible].sort((a,b)=>rank(a)-rank(b)||money(b)-money(a)).slice(0,1);
 }
 
-/** Group order: three contracts, then two; table 1..9; greater cash on ties. */
+/** Group order: most contracts first; table 1..9; greater cash on ties. */
 export function orderDaycovalUnifications<T>(
  items:readonly T[],details:(item:T)=>{contractCount:number;table:unknown;cashOut:unknown},
 ):T[]{
@@ -58,10 +58,9 @@ export function orderDaycovalUnifications<T>(
  }).sort((a,b)=>b.count-a.count||a.rank-b.rank||b.amount-a.amount||a.index-b.index)
    .map(row=>row.item);
 }
-/** Select up to three disjoint loans per output. Try eligible triples first;
- * where creditor policy blocks all triples, try pairs. Find the best Daycoval
- * table in a bounded window (at most 6 inputs / 20 triple calculations).
- * Do NOT emit all tested combinations as customer-facing simulations.
+/** Prefer one consolidation of up to thirteen contracts. If it fails, try
+ * bounded leave-one-out candidates, then the existing small-group fallback.
+ * Never enumerate the full power set or emit overlapping groups.
  */
 export function planDaycovalUnifications<T,R extends {offers?:readonly any[]}>(
  contracts:readonly T[],calculate:(indices:readonly number[])=>R,
@@ -72,7 +71,26 @@ export function planDaycovalUnifications<T,R extends {offers?:readonly any[]}>(
   const size=Math.min(3,remaining.length);
   const window=remaining.slice(0,Math.min(6,remaining.length));
   let best:{indices:number[];result:R&{offers:any[]};rank:number;cash:number}|null=null;
-  for(const target of size===3?[3,2]:[2]){
+  if(remaining.length>3){
+   const full=remaining.slice(0,13);
+   const candidates=[full,...full.map((_,index)=>full.filter((__,i)=>i!==index))];
+   for(const indices of candidates){
+    let result:R;
+    try{result=calculate(indices);}catch{continue;}
+    const offer=selectPortabilityQuoteRows(result.offers||[],'DAYCOVAL',{
+      name:(row:any)=>row.name||row.tableName||row.code||row.tableId,
+      rate:(row:any)=>row.rate,amount:(row:any)=>row.amount,
+      valid:(row:any)=>row.calculated!==false,
+    }).find(row=>Number.isFinite(Number(row.amount))&&Number(row.amount)>0);
+    if(!offer)continue;
+    const rank=daycovalTablePosition(offer.name||offer.tableName||offer.code||offer.tableId)??Number.POSITIVE_INFINITY;
+    const cash=Number(offer.amount);
+    if(!best||rank<best.rank||rank===best.rank&&cash>best.cash)
+     best={indices,result:{...result,offers:[offer]},rank,cash};
+    if(indices.length===full.length)break;
+   }
+  }
+  for(const target of best?[]:size===3?[3,2]:[2]){
    const candidates:number[][]=[];
    const walk=(start:number,chosen:number[])=>{
     if(chosen.length===target){candidates.push(chosen);return;}

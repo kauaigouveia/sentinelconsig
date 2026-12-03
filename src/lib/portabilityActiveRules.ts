@@ -25,11 +25,16 @@ const latestIds=new Set(latest.banks.map(bank=>bank.id));
 const sourceMetadata=(doc:typeof latest|typeof historicalReplacement)=>({id:doc.id,source:doc.source,sourceFile:doc.sourceFile,sourceSha256:doc.sourceSha256,receivedAt:doc.receivedAt,effectiveAt:doc.effectiveAt,precedence:doc.precedence});
 /** Latest supplied banks replace their predecessors. Unlisted banks keep their own provenance. */
 export const activePortabilityReplacement={...latest,currentBankCount:latest.banks.length,banks:[
- ...latest.banks.map(bank=>({...bank,policySource:sourceMetadata(latest)})),
+ ...latest.banks.map(bank=>{
+  const entry={...bank,policySource:sourceMetadata(latest)};
+  if(bank.id!=='daycoval')return entry;
+  const fields=bank.fields.map(([label,value])=>[label,label==='Unificar parcelas'?'Até 13 contratos':value]);
+  return {...entry,criteria:{...bank.criteria,unify:13},fields,text:bank.text.replace('Até 3 parcelas','Até 13 contratos')};
+ }),
  ...archivedPortabilityReplacement.banks.filter(bank=>!latestIds.has(bank.id)).map(bank=>({...bank,policySource:sourceMetadata(historicalReplacement)})),
 ] as any[]};
 export function replacementSources(bank:any){
  const source=bank.policySource||sourceMetadata(historicalReplacement);
- return [{file:source.sourceFile,receivedAt:source.receivedAt,effectiveAt:source.effectiveAt,page:bank.page,sha256:source.sourceSha256,precedence:source.precedence},
+ return [...(bank.id==='daycoval'&&bank.policySource?[{file:'docs/sources/daycoval-unification-20261203.md',receivedAt:'2026-12-03',effectiveAt:null,page:null,precedence:'Atualização operacional do responsável: limite de unificação'}]:[]),{file:source.sourceFile,receivedAt:source.receivedAt,effectiveAt:source.effectiveAt,page:bank.page,sha256:source.sourceSha256,precedence:source.precedence},
   ...(!bank.policySource&&bank.amendment?[{file:bank.amendment.sourceFile,receivedAt:bank.amendment.receivedAt,effectiveAt:bank.amendment.effectiveAt,page:null,precedence:'Esclarecimento anterior arquivado'}]:[])];
 }

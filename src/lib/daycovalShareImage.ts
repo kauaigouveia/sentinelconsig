@@ -18,7 +18,7 @@ export function daycovalShareData(row:Quote,condition:Condition){
  if(row.provider.toUpperCase()!=='DAYCOVAL'||numeric(row.troco)==null||Number(row.troco)<=0)throw Error('Selecione uma condição Daycoval calculada.');
  const source=row.sourceContracts?.length?row.sourceContracts:row.sourceForm?[row.sourceForm]:[];
  const changes=row.installmentChanges||[];
- if(!changes.length||changes.length>3)throw Error('Composição dos contratos indisponível. Refaça a simulação.');
+ if(!changes.length||changes.length>13)throw Error('Composição dos contratos indisponível. Refaça a simulação.');
  const contracts=changes.map((c,i)=>{
    const bySuffix=c.contractSuffix?source.find(d=>masked(d.originContractNumber)===masked(c.contractSuffix)&&(!c.bankCode||d.originLenderCode===c.bankCode)):undefined;
    const draft=bySuffix||(!c.contractSuffix&&source.length===changes.length?source[i]:undefined);
@@ -34,12 +34,13 @@ export function daycovalShareData(row:Quote,condition:Condition){
 }
 export type DaycovalShareData = ReturnType<typeof daycovalShareData>;
 type CellPainter=(x:number,y:number,w:number,h:number,label:string,fill?:string,color?:string,bold?:boolean,align?:'left'|'center',size?:number)=>void;
+const shareWidth=(d:DaycovalShareData)=>Math.max(1500,378+165*(d.contracts.length+1));
 function paintDaycoval(d:DaycovalShareData,customerName:string,draw:CellPainter){
  const blue='#09265b',line='#8f9aa7',ink='#10213b',green='#c8e7bc',pale='#fff2cf',white='#ffffff';
  function cell(x:number,y:number,w:number,h:number,label:string,fill=white,color=ink,bold=false,align:'left'|'center'='center',size=24){draw(x,y,w,h,label,fill,color,bold,align,size);}
- cell(24,22,1452,54,'DAYCOVAL  |  SIMULADOR COM SALDO',blue,white,true,'left',30);
- cell(24,76,1452,48,'Reprodução de simulação • Sentinel Consig  |  '+customerName,white,ink,true,'left',23);
- const x=24,w=1452,left=330,col=(w-left)/(d.contracts.length+1);
+ cell(24,22,shareWidth(d)-48,54,'DAYCOVAL  |  SIMULADOR COM SALDO',blue,white,true,'left',30);
+ cell(24,76,shareWidth(d)-48,48,'Reprodução de simulação • Sentinel Consig  |  '+customerName,white,ink,true,'left',23);
+ const x=24,w=shareWidth(d)-48,left=330,col=(w-left)/(d.contracts.length+1);
  const rows:[string,(c:typeof d.contracts[number])=>string,string,string,string,boolean][]=[
  ['PORTABILIDADE',c=>c.suffix?'Banco '+c.bank+' · final '+c.suffix:'Banco '+c.bank,'TOTAL',blue,white,true],
  ['Saldo devedor',c=>money(c.balance),money(d.balance),pale,ink,true],
@@ -65,9 +66,9 @@ function paintDaycoval(d:DaycovalShareData,customerName:string,draw:CellPainter)
 }
 export function renderDaycovalShare(row:Quote,condition:Condition,customerName:string){
  const d=daycovalShareData(row,condition);
- const canvas=document.createElement('canvas');canvas.width=1500;canvas.height=800;
+ const canvas=document.createElement('canvas');canvas.width=shareWidth(d);canvas.height=800;
  const ctx=canvas.getContext('2d');if(!ctx)throw Error('Não foi possível gerar a imagem.');
- ctx.fillStyle='#ffffff';ctx.fillRect(0,0,1500,800);
+ ctx.fillStyle='#ffffff';ctx.fillRect(0,0,canvas.width,canvas.height);
  paintDaycoval(d,customerName,(x,y,w,h,label,fill='#ffffff',color='#10213b',bold=false,align='center',size=24)=>{
   ctx.fillStyle=fill;ctx.fillRect(x,y,w,h);ctx.strokeStyle='#8f9aa7';ctx.lineWidth=1;ctx.strokeRect(x+.5,y+.5,w-1,h-1);
   ctx.save();ctx.beginPath();ctx.rect(x+5,y+2,w-10,h-4);ctx.clip();
@@ -84,7 +85,7 @@ export function daycovalShareSvg(d:DaycovalShareData,customerName='Cliente INSS'
   const fit=Math.min(size,(w-25)/Math.max(1,label.length*.58));
   cells.push('<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" fill="'+fill+'" stroke="#8f9aa7"/><text x="'+(align==='left'?x+14:x+w/2)+'" y="'+(y+h/2+fit*.35)+'" text-anchor="'+(align==='left'?'start':'middle')+'" font-family="DejaVu Sans, Arial, sans-serif" font-size="'+fit+'" font-weight="'+(bold?700:400)+'" fill="'+color+'">'+safe+'</text>');
  });
- return '<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="800" viewBox="0 0 1500 800"><rect width="1500" height="800" fill="white"/>'+cells.join('')+'</svg>';
+ return '<svg xmlns="http://www.w3.org/2000/svg" width="'+shareWidth(d)+'" height="800" viewBox="0 0 '+shareWidth(d)+' 800"><rect width="'+shareWidth(d)+'" height="800" fill="white"/>'+cells.join('')+'</svg>';
 }
 export async function saveDaycovalShare(row:Quote,condition:Condition,customerName:string,copy:boolean){
  const canvas=renderDaycovalShare(row,condition,customerName);

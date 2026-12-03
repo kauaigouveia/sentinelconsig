@@ -37,7 +37,7 @@ function previewAtTerm(bank:SpreadsheetBank,book:any,raw:any,today:string){
  if(book.validFrom)parseDate(book.validFrom);if(book.validUntil)parseDate(book.validUntil);
  if((book.validFrom&&today<book.validFrom)||(book.validUntil&&today>book.validUntil)||(book.validFrom&&book.validUntil&&book.validFrom>book.validUntil))throw Error('Planilha fora da vigência comercial informada.');
  if(!Array.isArray(book.terms)||!book.terms.includes(term))throw Error(`Prazo ${term} meses não disponível nesta planilha. Prazos disponíveis: ${(book.terms||[]).join(', ')}.`);
- if(!Array.isArray(raw.contracts)||!raw.contracts.length||raw.contracts.length>3)throw Error('Informe de 1 a 3 contratos.');
+ if(!Array.isArray(raw.contracts)||!raw.contracts.length||raw.contracts.length>(bank==='DAYCOVAL'?13:3))throw Error(`Informe de 1 a ${bank==='DAYCOVAL'?13:3} contratos.`);
  const contracts=raw.contracts.map((contract:any)=>{
   const originBank=resolveInstitutionCode(String(contract.originBank||'')),originalTerm=Number(contract.originalTerm),remaining=Number(contract.remaining),balance=parseCurrency(contract.balance),installment=parseCurrency(contract.installment);
   const paidInstallments=paidFromTerms(originalTerm,remaining);
